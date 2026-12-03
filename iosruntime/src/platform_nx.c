@@ -94,6 +94,18 @@ static char *g_log_buf;
 static size_t g_log_len;
 static size_t g_log_cap;
 static bool g_log_truncated;
+
+/* Streaming log file: opened during plat_init and flushed as lines arrive, so
+ * the log survives crashes, hangs and power-offs (the old implementation only
+ * wrote the buffer in plat_shutdown(), which a game loop never reaches). */
+static FILE *g_log_file;
+static uint64_t g_log_last_flush_us;
+static unsigned g_log_lines;
+static char g_log_path[OUT_PATH_LEN];
+
+static void nx_log_open(void);
+static void nx_log_flush(void);
+static void nx_log_stream(const char *text, size_t len);
 static atomic_flag g_io_lock = ATOMIC_FLAG_INIT;
 
 /* Presentation. */
@@ -368,25 +380,67 @@ void plat_write_console(const char *text, size_t len) {
   }
 #endif
   log_buffer_append(text, len);
+  nx_log_stream(text, len);
   io_unlock();
 }
 
-static void log_buffer_flush(void) {
+/* Open (or create) the log file. Tries the standard location, then a few
+ * fallbacks, and reports the chosen path on the console. */
+static void nx_log_open(void) {
+  static const char *const kSuffixes[] = {"/logs/log.txt", "/log.txt"};
   char path[OUT_PATH_LEN];
-  FILE *f;
+  g_log_file = NULL;
+  for (size_t i = 0; i < sizeof(kSuffixes) / sizeof(kSuffixes[0]) && !g_log_file; i++) {
+    snprintf(path, sizeof path, "%s%s", g_data_root, kSuffixes[i]);
+    g_log_file = fopen(path, "wb");
+    if (g_log_file) snprintf(g_log_path, sizeof g_log_path, "%s", path);
+  }
+  if (!g_log_file) {
+    /* Last resort: the SD card root. */
+    g_log_file = fopen("sdmc:/iosrt_boot.log", "wb");
+    if (g_log_file) snprintf(g_log_path, sizeof g_log_path, "sdmc:/iosrt_boot.log");
+  }
+  printf("[nx] log file: %s\n", g_log_file ? g_log_path : "(unavailable)");
+  if (g_log_file) {
+    fflush(g_log_file);
+    g_log_last_flush_us = armTicksToNs(armGetSystemTick()) / 1000ull;
+  }
+}
+
+/* Flush the streamed log to the SD card (cheap; called on warnings, errors and
+ * periodically from the presentation path). */
+static void nx_log_flush(void) {
+  if (!g_log_file) return;
+  fflush(g_log_file);
+  g_log_last_flush_us = armTicksToNs(armGetSystemTick()) / 1000ull;
+}
+
+static void log_buffer_flush(void) {
+  if (g_log_file) {
+    fflush(g_log_file);
+    fclose(g_log_file);
+    g_log_file = NULL;
+  }
   if (!g_log_buf || g_log_len == 0) return;
-  snprintf(path, sizeof path, "%slogs/log.txt", g_data_root);
-  f = fopen(path, "wb");
-  if (!f) {
-    printf("iosrt: cannot write %s\n", path);
-    return;
+  printf("iosrt: log kept at %s\n", g_log_path[0] ? g_log_path : "(nowhere)");
+}
+
+/* Write one console line to the streaming log. Boot lines and diagnostics are
+ * flushed immediately; the rest at most every 250 ms. */
+static void nx_log_stream(const char *text, size_t len) {
+  if (!g_log_file) return;
+  fwrite(text, 1, len, g_log_file);
+  g_log_lines++;
+  uint64_t now = armTicksToNs(armGetSystemTick()) / 1000ull;
+  bool important = (g_log_lines < 200) || (now - g_log_last_flush_us > 250000ull);
+  for (size_t i = 0; i + 3 < len; i++) {
+    if (text[i] == ' ' && (text[i + 1] == 'E' || text[i + 1] == 'W') && text[i + 2] == ' ' &&
+        text[i + 3] == '[') {
+      important = true;
+      break;
+    }
   }
-  fwrite(g_log_buf, 1, g_log_len, f);
-  if (g_log_truncated) {
-    static const char kNote[] = "\n[log truncated: buffer limit reached]\n";
-    fwrite(kNote, 1, sizeof kNote - 1, f);
-  }
-  fclose(f);
+  if (important) nx_log_flush();
 }
 
 /* ------------------------------------------------------------------ */
@@ -541,6 +595,10 @@ static void blit_scaled(uint8_t *dst, int dst_stride, int dw, int dh,
 }
 
 void plat_present_rgba(const uint32_t *pixels, int w, int h) {
+  {
+    uint64_t now = armTicksToNs(armGetSystemTick()) / 1000ull;
+    if (now - g_log_last_flush_us > 1000000ull) nx_log_flush();
+  }
   uint32_t stride = 0;
   uint8_t *fb;
 
@@ -933,8 +991,9 @@ bool plat_init(const IosrtConfig *cfg) {
     make_dirs(sub);
   }
 
+  nx_log_open();
   if (cfg && cfg->trace_boot) level = LOG_DEBUG;
-  log_init(level, NULL); /* the backend buffers lines for logs/log.txt */
+  log_init(level, NULL); /* lines are streamed to logs/log.txt as they arrive */
 
   /* IOSRT_NX_FILTER=bilinear|sharp selects the optional filtering path; the
    * default is nearest-neighbour. */

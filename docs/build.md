@@ -207,7 +207,7 @@ sdmc:/switch/zombieinfection_nx/smoke.nro                            <- optional
 sdmc:/switch/zombieinfection_nx/                     <- created by the runtime at boot
 sdmc:/switch/zombieinfection_nx/app/                 <- extracted ZombieInfectioniPadUS.app
 sdmc:/switch/zombieinfection_nx/saves/
-sdmc:/switch/zombieinfection_nx/logs/log.txt         <- boot log, written at shutdown
+sdmc:/switch/zombieinfection_nx/logs/log.txt         <- boot log, streamed while running
 ```
 
 Launch from hbmenu (or `nxlink -s build_nx/zombieinfection.nro` for stdio).

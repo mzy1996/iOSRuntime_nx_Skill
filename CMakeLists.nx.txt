@@ -89,6 +89,7 @@ if(IOSRT_BUILD_FULL AND IOSRT_GAME_MAIN_SOURCES)
   add_executable(zombieinfection_nx
     ${IOSRT_CORE_SOURCES}
     ${IOSRT_GAME_SOURCES}
+    "${IOSRT_NX_MAIN}"
     "${IOSRT_PLATFORM_NX_SOURCE}"
   )
   target_include_directories(zombieinfection_nx PRIVATE "${IOSRT_INCLUDE_DIR}")

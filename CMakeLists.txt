@@ -68,6 +68,7 @@ if(IOSRT_BUILD_FULL AND IOSRT_GAME_MAIN_SOURCES)
   add_executable(zombieinfection_host
     ${IOSRT_CORE_SOURCES}
     ${IOSRT_GAME_SOURCES}
+    "${IOSRT_HOST_MAIN}"
     "${IOSRT_PLATFORM_HOST_SOURCE}"
   )
   target_include_directories(zombieinfection_host PRIVATE "${IOSRT_INCLUDE_DIR}")

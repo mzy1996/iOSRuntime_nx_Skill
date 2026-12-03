@@ -75,6 +75,6 @@ Secondary items observed on the path:
 
 | Artifact | Size | Validation |
 |---|---|---|
-| `build_nx/zombieinfection.nro` (deploy to `sdmc:/switch/zombieinfection_nx/`) | 586 835 B | `tests/check_nro.py`: NRO0 magic, 3 segments, ASET, NACP "Zombie Infection" |
+| `build_nx/zombieinfection.nro` (deploy to `sdmc:/switch/zombieinfection_nx/`) | 619 603 B | `tests/check_nro.py`: NRO0 magic, 3 segments, ASET, NACP "Zombie Infection" |
 | `build_nx/smoke.nro` | 246 867 B | platform smoke test |
 | `build_host_dev/zombie.exe` | — | boots the guest as described above |

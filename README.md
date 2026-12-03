@@ -50,9 +50,16 @@ gameplay frame has not been reached.
 python tests/check_nro.py build_nx/zombieinfection.nro   # header validation
 ```
 
-Deploy: copy `zombieinfection.nro` to `sdmc:/switch/zombieinfection_nx/` and the extracted
-`Payload/ZombieInfectioniPadUS.app` to
-`sdmc:/switch/zombieinfection_nx/app/ZombieInfectioniPadUS.app/`.
+Deploy:
+
+```
+sdmc:/switch/zombieinfection_nx/zombieinfection.nro
+sdmc:/switch/zombieinfection_nx/app/ZombieInfectioniPadUS.app/   <- from the IPA
+sdmc:/switch/zombieinfection_nx/logs/log.txt                     <- created on first boot
+```
+
+The runtime streams its log to `logs/log.txt` while it runs (and to the console
+when built with `-Debug`), so even a crash or a hang leaves a usable log.
 
 ### Host (headless, for development)
 

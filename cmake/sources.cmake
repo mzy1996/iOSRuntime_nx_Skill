@@ -28,7 +28,11 @@ set(IOSRT_LOG_SOURCE "${IOSRT_SRC_DIR}/log.c")
 
 # The game/HLE glue (created by the runtime agents as they go).
 file(GLOB IOSRT_GAME_SOURCES CONFIGURE_DEPENDS "${IOSRT_GAME_DIR}/*.c")
+# Entry points are per target (host vs Switch) and must not be globbed together.
+list(FILTER IOSRT_GAME_SOURCES EXCLUDE REGEX "main_.*\\.c$")
 file(GLOB IOSRT_GAME_MAIN_SOURCES CONFIGURE_DEPENDS "${IOSRT_GAME_DIR}/main_*.c")
+set(IOSRT_HOST_MAIN "${IOSRT_GAME_DIR}/main_host.c")
+set(IOSRT_NX_MAIN "${IOSRT_GAME_DIR}/main_nx.c")
 
 # Helper: common warnings/flags for every target we own.
 function(iosrt_set_common_flags target)

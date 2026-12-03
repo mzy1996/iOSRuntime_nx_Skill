@@ -72,15 +72,22 @@ int iosrt_run(const IosrtConfig *cfg) {
     LOGE("runtime", "platform initialisation failed");
     return -1;
   }
-  log_init(LOG_INFO, NULL);
+  if (g_iosrt.cfg.trace_boot) log_set_level(LOG_DEBUG);
 
-  if (!gmem_init(&g_iosrt.mem, g_iosrt.cfg.arena_size)) return -2;
+  if (!gmem_init(&g_iosrt.mem, g_iosrt.cfg.arena_size)) {
+    LOGE("runtime", "cannot reserve the %u MiB guest arena", g_iosrt.cfg.arena_size >> 20);
+    plat_shutdown();
+    return -2;
+  }
   extern GuestMem *g_guest_mem;
   extern Cpu *g_cpu;
   g_guest_mem = &g_iosrt.mem;
   g_iosrt.cpu = cpu_create();
   g_cpu = g_iosrt.cpu;
-  if (!g_iosrt.cpu) return -3;
+  if (!g_iosrt.cpu) {
+    plat_shutdown();
+    return -3;
+  }
 
   int w = g_iosrt.cfg.width ? g_iosrt.cfg.width : 320;
   int h = g_iosrt.cfg.height ? g_iosrt.cfg.height : 480;
@@ -93,6 +100,8 @@ int iosrt_run(const IosrtConfig *cfg) {
 
   if (!macho_load(&g_iosrt.image, g_iosrt.cfg.executable, &g_iosrt.mem)) {
     LOGE("runtime", "failed to load %s", g_iosrt.cfg.executable);
+    LOGE("runtime", "check that the extracted .app is at %s", g_iosrt.cfg.app_dir);
+    plat_shutdown();
     return -4;
   }
   macho_print(&g_iosrt.image);
