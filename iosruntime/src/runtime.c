@@ -1,0 +1,185 @@
+/**
+ * @file runtime.c
+ * @brief Runtime bootstrap: memory, loader, HLE registration and guest entry.
+ */
+#include "iosrt/runtime.h"
+#include "iosrt/cpu.h"
+#include "iosrt/gles.h"
+#include "iosrt/hle.h"
+#include "iosrt/log.h"
+#include "iosrt/macho.h"
+#include "iosrt/mem.h"
+#include "iosrt/objc.h"
+#include "iosrt/platform.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+Iosrt g_iosrt;
+
+/* Optional modules: weak fallbacks keep the runtime linkable while a module is
+ * disabled or not yet built for a given platform. */
+__attribute__((weak)) void iosrt_register_libc(void) {}
+__attribute__((weak)) void iosrt_register_cxx(void) {}
+__attribute__((weak)) void iosrt_libc_atexit(void) {}
+__attribute__((weak)) void iosrt_register_game_hooks(MachoImage *image) { (void)image; }
+__attribute__((weak)) void iosrt_register_openal(void) {}
+
+void iosrt_config_defaults(IosrtConfig *cfg) {
+  if (!cfg) return;
+  memset(cfg, 0, sizeof(*cfg));
+  cfg->arena_size = GUEST_ARENA_DEFAULT;
+  cfg->width = 0;
+  cfg->height = 0;
+  cfg->trace_boot = true;
+}
+
+static const MachoSection *find_section(const MachoImage *img, const char *name) {
+  for (int i = 0; i < img->nsects; i++)
+    if (strcmp(img->sects[i].name, name) == 0) return &img->sects[i];
+  return NULL;
+}
+
+/* Push argc/argv onto the guest stack the way crt1 expects them. */
+static gaddr build_argv(GuestMem *mem, gaddr sp, int argc, char **argv) {
+  gaddr ptrs[16];
+  if (argc > 16) argc = 16;
+  for (int i = argc - 1; i >= 0; i--) {
+    size_t len = strlen(argv[i]) + 1;
+    sp -= (gaddr)((len + 7) & ~7u);
+    memcpy(g2h(mem, sp), argv[i], len);
+    ptrs[i] = sp;
+  }
+  sp &= ~7u;
+  sp -= 4; /* NULL terminator */
+  memset(g2h(mem, sp), 0, 4);
+  for (int i = argc - 1; i >= 0; i--) {
+    sp -= 4;
+    memcpy(g2h(mem, sp), &ptrs[i], 4);
+  }
+  sp -= 4;
+  memcpy(g2h(mem, sp), &argc, 4);
+  return sp;
+}
+
+int iosrt_run(const IosrtConfig *cfg) {
+  memset(&g_iosrt, 0, sizeof(g_iosrt));
+  g_iosrt.cfg = *cfg;
+  if (!g_iosrt.cfg.arena_size) g_iosrt.cfg.arena_size = GUEST_ARENA_DEFAULT;
+
+  if (!plat_init(&g_iosrt.cfg)) {
+    LOGE("runtime", "platform initialisation failed");
+    return -1;
+  }
+  log_init(LOG_INFO, NULL);
+
+  if (!gmem_init(&g_iosrt.mem, g_iosrt.cfg.arena_size)) return -2;
+  extern GuestMem *g_guest_mem;
+  extern Cpu *g_cpu;
+  g_guest_mem = &g_iosrt.mem;
+  g_iosrt.cpu = cpu_create();
+  g_cpu = g_iosrt.cpu;
+  if (!g_iosrt.cpu) return -3;
+
+  int w = g_iosrt.cfg.width ? g_iosrt.cfg.width : 320;
+  int h = g_iosrt.cfg.height ? g_iosrt.cfg.height : 480;
+  if (!swgl_init(w, h)) LOGW("runtime", "software GL initialisation failed");
+
+  objc_init(g_iosrt.cpu);
+  iosrt_register_libc();
+  iosrt_register_cxx();
+  iosrt_register_openal();
+
+  if (!macho_load(&g_iosrt.image, g_iosrt.cfg.executable, &g_iosrt.mem)) {
+    LOGE("runtime", "failed to load %s", g_iosrt.cfg.executable);
+    return -4;
+  }
+  macho_print(&g_iosrt.image);
+  if (getenv("ZI_DUMP_SLOTS")) {
+    uint32_t v1 = 0, v2 = 0, v3 = 0;
+    gmem_read(&g_iosrt.mem, 0x5931bcu, &v1, 4);
+    gmem_read(&g_iosrt.mem, 0x593e44u, &v2, 4);
+    gmem_read(&g_iosrt.mem, 0x593000u, &v3, 4);
+    LOGI("runtime", "slots: cxa_atexit=%08x nl15=%08x lazy0=%08x", v1, v2, v3);
+    uint32_t t1 = 0, t2 = 0, t3 = 0;
+    gmem_read(&g_iosrt.mem, 0x3750u, &t1, 4);
+    gmem_read(&g_iosrt.mem, 0x3a54u, &t2, 4);
+    gmem_read(&g_iosrt.mem, 0x3714u, &t3, 4);
+    LOGI("runtime", "text check: 3750=%08x 3a54=%08x 3714=%08x", t1, t2, t3);
+  }
+
+  /* Objective-C class metadata from the image. */
+  const MachoSection *classes = find_section(&g_iosrt.image, "__objc_classlist");
+  if (classes) {
+    int n = (int)(classes->size / 4);
+    gaddr list[64];
+    if (n > 64) n = 64;
+    for (int i = 0; i < n; i++) {
+      uint32_t v = 0;
+      gmem_read(&g_iosrt.mem, classes->addr + (gaddr)i * 4, &v, 4);
+      list[i] = v;
+    }
+    objc_set_class_list(list, n);
+  }
+
+  iosrt_register_game_hooks(&g_iosrt.image);
+
+  /* Guest stack for constructors and main. */
+  gaddr sp = g_iosrt.mem.stack_top & ~7u;
+  cpu_reset(g_iosrt.cpu, g_iosrt.image.entry, sp);
+  LOGI("runtime", "running %d static constructors", g_iosrt.image.ninits);
+  /* Corruption detector: keep a pristine copy of __TEXT and report the first
+   * difference after every constructor (ZI_TEXT_GUARD). */
+  uint8_t *text_snapshot = NULL;
+  const uint32_t text_start = 0x1000, text_end = 0x593000;
+  if (getenv("ZI_TEXT_GUARD")) {
+    text_snapshot = (uint8_t *)malloc(text_end - text_start);
+    if (text_snapshot) memcpy(text_snapshot, g_iosrt.mem.arena + text_start, text_end - text_start);
+  }
+  int failed_inits = 0;
+  for (int i = 0; i < g_iosrt.image.ninits; i++) {
+    if (g_iosrt.cpu->halted) break;
+    uint32_t r = cpu_call(g_iosrt.cpu, g_iosrt.image.inits[i], 0, NULL);
+    (void)r;
+    if (g_iosrt.cpu->fault[0]) {
+      failed_inits++;
+      LOGW("runtime", "constructor #%d at %08x faulted", i, g_iosrt.image.inits[i]);
+    }
+    if (text_snapshot) {
+      uint8_t *live = g_iosrt.mem.arena + text_start;
+      for (uint32_t off = 0; off < text_end - text_start; off++) {
+        if (live[off] != text_snapshot[off]) {
+          uint32_t va = text_start + off;
+          LOGW("runtime", "constructor #%d (%08x) corrupted __TEXT at %08x: %02x -> %02x",
+               i, g_iosrt.image.inits[i], va, text_snapshot[off], live[off]);
+          memcpy(text_snapshot, live, text_end - text_start); /* report once per constructor */
+          break;
+        }
+      }
+    }
+    if ((i + 1) % 100 == 0) LOGI("runtime", "  %d/%d constructors", i + 1, g_iosrt.image.ninits);
+  }
+  LOGI("runtime", "constructors done (%d failed)", failed_inits);
+
+  /* Entry point (crt1's start): argc at [sp], argv at [sp+4]. */
+  char exe_path[512];
+  snprintf(exe_path, sizeof(exe_path), "%s", g_iosrt.cfg.executable);
+  char *argv[2] = {exe_path, NULL};
+  gaddr stack = build_argv(&g_iosrt.mem, g_iosrt.mem.stack_top & ~7u, 1, argv);
+  cpu_reset(g_iosrt.cpu, g_iosrt.image.entry, stack);
+  LOGI("runtime", "entering guest entry point %08x (sp %08x)", g_iosrt.image.entry, stack);
+
+  uint64_t budget = 0;
+  extern uint64_t g_global_insn_limit;
+  g_global_insn_limit = g_iosrt.cfg.max_instructions;
+  CpuStop stop = cpu_run(g_iosrt.cpu, 0, budget);
+  LOGI("runtime", "guest stopped: reason=%d pc=%08x insns=%llu", (int)stop, g_iosrt.cpu->r[15],
+       (unsigned long long)g_iosrt.cpu->insns);
+
+  hle_print_stats();
+  objc_print_stats();
+  iosrt_libc_atexit();
+  plat_shutdown();
+  return g_iosrt.cpu->exit_code;
+}

@@ -1,0 +1,943 @@
+/**
+ * @file cpu_arm.c
+ * @brief ARMv7-A interpreter: core state, run loop and ARM-mode decoding.
+ *
+ * The interpreter executes the guest on the host CPU. Guest state is tiny
+ * (16 general registers, 32 VFP double registers, CPSR/FPSCR), so the whole
+ * machine lives in `Cpu`. Every instruction handler updates `c->r[15]`;
+ * `arm_step()` pre-sets it to pc+4 and handlers override it for branches.
+ *
+ * Imported functions are intercepted by address range (GUEST_THUNK_BASE):
+ * when the program counter enters a thunk, `hle_invoke()` runs the native
+ * handler and resumes at the link register, exactly like a `blx` to a native
+ * function.
+ */
+#include "cpu_internal.h"
+#include "iosrt/hle.h"
+#include "iosrt/platform.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+GuestMem *g_guest_mem = NULL;
+uint64_t g_global_insn_limit = 0;
+uint64_t g_global_insn_count = 0;
+Cpu *g_cpu = NULL;
+
+/* ------------------------------------------------------------------------- */
+/* Lifecycle                                                                  */
+/* ------------------------------------------------------------------------- */
+
+Cpu *cpu_create(void) {
+  Cpu *c = (Cpu *)calloc(1, sizeof(Cpu));
+  if (!c) return NULL;
+  cpu_reset(c, GUEST_IMAGE_BASE, 0);
+  return c;
+}
+
+void cpu_destroy(Cpu *c) { free(c); }
+
+void cpu_reset(Cpu *c, gaddr entry, gaddr sp) {
+  memset(c->r, 0, sizeof(c->r));
+  c->r[15] = entry;
+  c->r[13] = sp;
+  c->cpsr = CPSR_MODE_USER | CPSR_I | CPSR_F;
+  memset(&c->vfp, 0, sizeof(c->vfp));
+  vfp_reset(c);
+  c->fault[0] = 0;
+  c->halted = false;
+  c->exit_code = 0;
+  c->insns = 0;
+  c->call_depth = 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Memory API used by HLE handlers                                            */
+/* ------------------------------------------------------------------------- */
+
+uint32_t cpu_read32(Cpu *c, gaddr addr) { return mem_r32(c, addr); }
+uint16_t cpu_read16(Cpu *c, gaddr addr) { return mem_r16(c, addr); }
+uint8_t cpu_read8(Cpu *c, gaddr addr) { return mem_r8(c, addr); }
+void cpu_write32(Cpu *c, gaddr addr, uint32_t v) { mem_w32(c, addr, v); }
+void cpu_write16(Cpu *c, gaddr addr, uint16_t v) { mem_w16(c, addr, v); }
+void cpu_write8(Cpu *c, gaddr addr, uint8_t v) { mem_w8(c, addr, v); }
+
+char *cpu_read_cstr(Cpu *c, gaddr addr, char *out, size_t outsize) {
+  if (!out || outsize == 0) return out;
+  size_t i = 0;
+  for (; i + 1 < outsize; i++) {
+    if (addr + i >= g_guest_mem->size) break;
+    char ch = (char)g_guest_mem->arena[addr + i];
+    out[i] = ch;
+    if (!ch) return out;
+  }
+  out[i] = 0;
+  return out;
+}
+
+uint32_t cpu_arg(Cpu *c, int index) {
+  if (index < 4) return c->r[index];
+  return mem_r32(c, c->r[13] + (gaddr)(index - 4) * 4);
+}
+
+void cpu_set_result(Cpu *c, uint32_t value) { c->r[0] = value; }
+void cpu_set_result64(Cpu *c, uint64_t value) {
+  c->r[0] = (uint32_t)value;
+  c->r[1] = (uint32_t)(value >> 32);
+}
+
+void cpu_dump(Cpu *c, const char *tag) {
+  LOGI("cpu", "%s pc=%08x sp=%08x lr=%08x cpsr=%08x", tag, c->r[15], c->r[13], c->r[14], c->cpsr);
+  LOGI("cpu", "  r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x", c->r[0],
+       c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7]);
+  LOGI("cpu", "  r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x", c->r[8], c->r[9], c->r[10],
+       c->r[11], c->r[12]);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Interpreter loop                                                           */
+/* ------------------------------------------------------------------------- */
+
+/* Optional instruction history for post-mortem diagnosis (ZI_TRACE_PC). */
+#define PC_HISTORY 384
+static gaddr g_pc_hist[PC_HISTORY];
+static uint32_t g_insn_hist[PC_HISTORY];
+static int g_pc_pos;
+static bool g_trace_ready, g_trace_enabled;
+
+static void pc_history_record(Cpu *c, gaddr pc) {
+  if (!g_trace_ready) {
+    g_trace_enabled = getenv("ZI_TRACE_PC") != NULL;
+    g_trace_ready = true;
+  }
+  if (!g_trace_enabled) return;
+  g_pc_hist[g_pc_pos] = pc;
+  g_insn_hist[g_pc_pos] = (c->cpsr & CPSR_T) ? mem_r16(c, pc) : mem_r32(c, pc);
+  g_pc_pos = (g_pc_pos + 1) % PC_HISTORY;
+}
+
+void pc_history_dump(void) {
+  if (!g_trace_enabled) return;
+  LOGW("cpu", "instruction history (last %d):", PC_HISTORY < 64 ? PC_HISTORY : 64);
+  for (int i = 0; i < 64; i++) {
+    int idx = (g_pc_pos - 64 + i + PC_HISTORY * 2) % PC_HISTORY;
+    LOGW("cpu", "  %08x: %08x", g_pc_hist[idx], g_insn_hist[idx]);
+  }
+}
+
+static inline void report_fault(Cpu *c) {
+  if (c->fault[0]) {
+    LOGE("cpu", "%s", c->fault);
+    cpu_dump(c, "fault");
+    pc_history_dump();
+    hle_dump_history();
+    c->fault[0] = 0;
+  }
+}
+
+CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
+  uint64_t left = budget;
+  /* Optional global instruction cap (used by the host harness to bound
+   * run-time loops that live inside timer callbacks). */
+  extern uint64_t g_global_insn_limit;
+  extern uint64_t g_global_insn_count;
+  bool capped = g_global_insn_limit != 0;
+  for (;;) {
+    gaddr pc = c->r[15];
+    if (__builtin_expect(pc >= GUEST_THUNK_BASE, 0)) {
+      if (pc < GUEST_THUNK_LIMIT) {
+        hle_invoke(c, pc);
+        continue;
+      }
+      if (pc == until_pc) return CPU_STOP_RETURN;
+      if (pc >= GUEST_RET_BASE && pc < GUEST_RET_LIMIT) {
+        if (pc == until_pc) return CPU_STOP_RETURN;
+        snprintf(c->fault, sizeof(c->fault), "stray return to sentinel %08x (depth %d)", pc,
+                 c->call_depth);
+        report_fault(c);
+        return CPU_STOP_FAULT;
+      }
+      snprintf(c->fault, sizeof(c->fault), "pc out of range: %08x (lr %08x)", pc, c->r[14]);
+      report_fault(c);
+      return CPU_STOP_FAULT;
+    }
+    if (__builtin_expect(pc == until_pc, 0)) return CPU_STOP_RETURN;
+    if (c->halted) return CPU_STOP_HALT;
+
+    pc_history_record(c, pc);
+    bool ok;
+    if (c->cpsr & CPSR_T) {
+      ok = thumb_step(c);
+    } else {
+      ok = arm_step(c);
+    }
+    c->insns++;
+    if (capped && ++g_global_insn_count > g_global_insn_limit) {
+      LOGW("cpu", "global instruction limit reached (%llu)", (unsigned long long)g_global_insn_limit);
+      return CPU_STOP_BUDGET;
+    }
+    if (__builtin_expect(!ok || c->fault[0], 0)) {
+      report_fault(c);
+      return CPU_STOP_FAULT;
+    }
+    if (budget && --left == 0) return CPU_STOP_BUDGET;
+  }
+}
+
+/* Run until the current function returns to its caller. */
+static CpuStop run_until_return(Cpu *c, gaddr ret) { return cpu_run(c, ret, 0); }
+
+uint32_t cpu_call(Cpu *c, gaddr fn, int nargs, const uint32_t *args) {
+  if (!fn) {
+    LOGW("cpu", "cpu_call(NULL)");
+    return 0;
+  }
+  uint32_t saved[16];
+  memcpy(saved, c->r, sizeof(saved));
+  uint32_t saved_cpsr = c->cpsr;
+  gaddr saved_fault_pc = c->fault_pc;
+
+  int stack_args = nargs > 4 ? nargs - 4 : 0;
+  gaddr sp = c->r[13];
+  if (stack_args) {
+    sp -= (gaddr)stack_args * 4;
+    sp &= ~7u;
+    for (int i = 0; i < stack_args; i++) mem_w32(c, sp + (gaddr)i * 4, args[4 + i]);
+  }
+  sp &= ~7u;
+  for (int i = 0; i < 4; i++) c->r[i] = (i < nargs) ? args[i] : 0;
+  c->r[13] = sp;
+  gaddr ret = GUEST_RET_BASE + (gaddr)(c->call_depth + 1) * 8;
+  c->r[14] = ret;
+  c->r[15] = fn & ~1u;
+  if (fn & 1) c->cpsr |= CPSR_T; else c->cpsr &= ~CPSR_T;
+  c->call_depth++;
+  CpuStop stop = run_until_return(c, ret);
+  c->call_depth--;
+  uint32_t result = c->r[0];
+  memcpy(c->r, saved, sizeof(saved));
+  c->cpsr = saved_cpsr;
+  c->fault_pc = saved_fault_pc;
+  c->r[0] = result;
+  if (stop == CPU_STOP_FAULT) {
+    LOGW("cpu", "guest call %08x faulted", fn);
+  }
+  return result;
+}
+
+uint64_t cpu_call64(Cpu *c, gaddr fn, int nargs, const uint32_t *args) {
+  uint32_t saved[16];
+  memcpy(saved, c->r, sizeof(saved));
+  uint32_t saved_cpsr = c->cpsr;
+  int stack_args = nargs > 4 ? nargs - 4 : 0;
+  gaddr sp = c->r[13];
+  if (stack_args) {
+    sp -= (gaddr)stack_args * 4;
+    sp &= ~7u;
+    for (int i = 0; i < stack_args; i++) mem_w32(c, sp + (gaddr)i * 4, args[4 + i]);
+  }
+  sp &= ~7u;
+  for (int i = 0; i < 4; i++) c->r[i] = (i < nargs) ? args[i] : 0;
+  c->r[13] = sp;
+  gaddr ret = GUEST_RET_BASE + (gaddr)(c->call_depth + 1) * 8;
+  c->r[14] = ret;
+  c->r[15] = fn & ~1u;
+  if (fn & 1) c->cpsr |= CPSR_T; else c->cpsr &= ~CPSR_T;
+  c->call_depth++;
+  CpuStop stop = run_until_return(c, ret);
+  c->call_depth--;
+  uint64_t result = (uint64_t)c->r[0] | ((uint64_t)c->r[1] << 32);
+  memcpy(c->r, saved, sizeof(saved));
+  c->cpsr = saved_cpsr;
+  c->r[0] = (uint32_t)result;
+  c->r[1] = (uint32_t)(result >> 32);
+  if (stop == CPU_STOP_FAULT) LOGW("cpu", "guest call64 %08x faulted", fn);
+  return result;
+}
+
+uint32_t cpu_invoke(Cpu *c, gaddr fn, int nargs, ...) {
+  uint32_t args[16] = {0};
+  va_list ap;
+  va_start(ap, nargs);
+  for (int i = 0; i < nargs && i < 16; i++) args[i] = va_arg(ap, uint32_t);
+  va_end(ap);
+  return cpu_call(c, fn, nargs, args);
+}
+
+uint64_t cpu_invoke64(Cpu *c, gaddr fn, int nargs, ...) {
+  uint32_t args[16] = {0};
+  va_list ap;
+  va_start(ap, nargs);
+  for (int i = 0; i < nargs && i < 16; i++) args[i] = va_arg(ap, uint32_t);
+  va_end(ap);
+  return cpu_call64(c, fn, nargs, args);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Shared ARM helpers                                                         */
+/* ------------------------------------------------------------------------- */
+
+static inline uint32_t read_reg(Cpu *c, int rn, gaddr pc) {
+  if (rn == 15) return pc + 8;
+  return c->r[rn];
+}
+
+static inline void write_reg(Cpu *c, int rd, uint32_t value) { c->r[rd] = value; }
+
+/* 32x32 -> 64 multiply helpers. */
+static inline void mul64(uint32_t a, uint32_t b, uint32_t *lo, uint32_t *hi) {
+  uint64_t r = (uint64_t)a * (uint64_t)b;
+  *lo = (uint32_t)r;
+  *hi = (uint32_t)(r >> 32);
+}
+
+/* ------------------------------------------------------------------------- */
+/* ARM mode: data processing                                                  */
+/* ------------------------------------------------------------------------- */
+
+static bool dp_flags(Cpu *c, uint32_t opc, uint32_t a, uint32_t b, uint32_t *out, int carry_in,
+                     bool *carry_out, bool *overflow_out) {
+  uint64_t r64;
+  switch (opc) {
+    case 0x0: *out = a & b; *carry_out = carry_in; return true;              /* AND */
+    case 0x1: *out = a ^ b; *carry_out = carry_in; return true;              /* EOR */
+    case 0x2:                                                                /* SUB */
+      *out = a - b;
+      *carry_out = a >= b;
+      *overflow_out = (((a ^ b) & (a ^ *out)) >> 31) & 1;
+      return true;
+    case 0x3:                                                                /* RSB */
+      *out = b - a;
+      *carry_out = b >= a;
+      *overflow_out = (((b ^ a) & (b ^ *out)) >> 31) & 1;
+      return true;
+    case 0x4:                                                                /* ADD */
+      r64 = (uint64_t)a + b;
+      *out = (uint32_t)r64;
+      *carry_out = (r64 >> 32) != 0;
+      *overflow_out = (((a ^ *out) & (b ^ *out)) >> 31) & 1;
+      return true;
+    case 0x5:                                                                /* ADC */
+      r64 = (uint64_t)a + b + (uint32_t)carry_in;
+      *out = (uint32_t)r64;
+      *carry_out = (r64 >> 32) != 0;
+      *overflow_out = (((a ^ *out) & (b ^ *out)) >> 31) & 1;
+      return true;
+    case 0x6: {                                                              /* SBC */
+      uint32_t borrow = carry_in ? 0 : 1;
+      r64 = (uint64_t)a - b - borrow;
+      *out = (uint32_t)r64;
+      *carry_out = (uint64_t)a >= (uint64_t)b + borrow;
+      *overflow_out = (((a ^ b) & (a ^ *out)) >> 31) & 1;
+      return true;
+    }
+    case 0x7: {                                                              /* RSC */
+      uint32_t borrow = carry_in ? 0 : 1;
+      r64 = (uint64_t)b - a - borrow;
+      *out = (uint32_t)r64;
+      *carry_out = (uint64_t)b >= (uint64_t)a + borrow;
+      *overflow_out = (((b ^ a) & (b ^ *out)) >> 31) & 1;
+      return true;
+    }
+    case 0x8: *out = a & b; *carry_out = carry_in; return true;              /* TST */
+    case 0x9: *out = a ^ b; *carry_out = carry_in; return true;              /* TEQ */
+    case 0xA:                                                                /* CMP */
+      *out = a - b;
+      *carry_out = a >= b;
+      *overflow_out = (((a ^ b) & (a ^ *out)) >> 31) & 1;
+      return false;
+    case 0xB:                                                                /* CMN */
+      r64 = (uint64_t)a + b;
+      *out = (uint32_t)r64;
+      *carry_out = (r64 >> 32) != 0;
+      *overflow_out = (((a ^ *out) & (b ^ *out)) >> 31) & 1;
+      return false;
+    case 0xC: *out = a | b; *carry_out = carry_in; return true;              /* ORR */
+    case 0xD: *out = b; *carry_out = carry_in; return true;                  /* MOV */
+    case 0xE: *out = a & ~b; *carry_out = carry_in; return true;             /* BIC */
+    case 0xF: *out = ~b; *carry_out = carry_in; return true;                 /* MVN */
+    default: return false;
+  }
+}
+
+static void arm_write_pc(Cpu *c, uint32_t value) {
+  if (c->cpsr & CPSR_T) c->r[15] = value & ~1u;
+  else c->r[15] = value & ~3u;
+}
+
+/* Public helper for the Thumb unit. */
+void cpu_write_pc(Cpu *c, uint32_t value) { arm_write_pc(c, value); }
+
+static bool arm_dp_common(Cpu *c, uint32_t insn, gaddr pc, uint32_t op2, int shifter_carry) {
+  uint32_t opc = (insn >> 21) & 0xFu;
+  bool s = (insn & (1u << 20)) != 0;
+  int rn = (int)((insn >> 16) & 15);
+  int rd = (int)((insn >> 12) & 15);
+  uint32_t a = read_reg(c, rn, pc);
+  uint32_t out = 0;
+  bool carry = shifter_carry != 0;
+  bool overflow = false;
+  bool logical = dp_flags(c, opc, a, op2, &out, shifter_carry, &carry, &overflow);
+  bool writes = (opc < 0x8) || (opc >= 0xC);
+  if (s) {
+    if (logical) set_nzc(c, out, carry ? 1 : 0);
+    else set_nzcv(c, out, carry ? 1 : 0, overflow ? 1 : 0);
+  }
+  if (writes) {
+    if (rd == 15) {
+      /* Exception return: S=1 restores CPSR from SPSR before branching. */
+      if (s) c->cpsr = c->spsr;
+      arm_write_pc(c, out);
+    } else {
+      c->r[rd] = out;
+    }
+  }
+  return true;
+}
+
+static bool arm_dp_register(Cpu *c, uint32_t insn, gaddr pc) {
+  int rm = (int)(insn & 15);
+  int type = (int)((insn >> 5) & 3);
+  uint32_t amount;
+  int carry = (c->cpsr & CPSR_C) != 0;
+  if (insn & 0x10) {
+    int rs = (int)((insn >> 8) & 15);
+    amount = read_reg(c, rs, pc) & 0xFF;
+  } else {
+    amount = (insn >> 7) & 31;
+  }
+  uint32_t value = read_reg(c, rm, pc);
+  uint32_t op2 = shift_value(type, amount, value, &carry);
+  return arm_dp_common(c, insn, pc, op2, carry);
+}
+
+static bool arm_dp_immediate(Cpu *c, uint32_t insn, gaddr pc) {
+  /* MOVW / MOVT (ARMv7). */
+  if ((insn & 0x0FF00000u) == 0x03000000u) {
+    int rd = (int)((insn >> 12) & 15);
+    uint32_t imm4 = (insn >> 16) & 0xF;
+    uint32_t imm12 = insn & 0xFFF;
+    uint32_t value = (imm4 << 12) | imm12;
+    c->r[rd] = value;
+    return true;
+  }
+  if ((insn & 0x0FF00000u) == 0x03400000u) {
+    int rd = (int)((insn >> 12) & 15);
+    uint32_t imm4 = (insn >> 16) & 0xF;
+    uint32_t imm12 = insn & 0xFFF;
+    uint32_t value = (imm4 << 12) | imm12;
+    c->r[rd] = (c->r[rd] & 0xFFFF) | (value << 16);
+    return true;
+  }
+  uint32_t imm8 = insn & 0xFF;
+  uint32_t rot = ((insn >> 8) & 0xF) * 2;
+  uint32_t op2 = ror32(imm8, rot);
+  int carry = (c->cpsr & CPSR_C) != 0;
+  if (rot) carry = (int)((imm8 >> (rot - 1)) & 1);
+  if ((insn & 0x0FF00000u) == 0x03200000u) {
+    /* MSR immediate. */
+    int mask = (int)((insn >> 16) & 0xF);
+    uint32_t value = op2;
+    uint32_t new_cpsr = c->cpsr;
+    if (mask & 8) new_cpsr = (new_cpsr & ~CPSR_N) | (value & CPSR_N);
+    if (mask & 4) new_cpsr = (new_cpsr & ~CPSR_Z) | (value & CPSR_Z);
+    if (mask & 2) new_cpsr = (new_cpsr & ~CPSR_C) | (value & CPSR_C);
+    if (mask & 1) new_cpsr = (new_cpsr & ~CPSR_V) | (value & CPSR_V);
+    c->cpsr = new_cpsr;
+    return true;
+  }
+  return arm_dp_common(c, insn, pc, op2, carry);
+}
+
+/* ------------------------------------------------------------------------- */
+/* ARM mode: multiply, swap and misc                                          */
+/* ------------------------------------------------------------------------- */
+
+static bool arm_multiply(Cpu *c, uint32_t insn) {
+  bool accumulate = (insn & (1u << 21)) != 0;
+  bool s = (insn & (1u << 20)) != 0;
+  int rd = (int)((insn >> 16) & 15);
+  int rn = (int)((insn >> 12) & 15);
+  int rs = (int)((insn >> 8) & 15);
+  int rm = (int)(insn & 15);
+  if ((insn & 0x0FF000F0u) == 0x00400090u) {
+    /* UMAAL */
+    uint64_t acc = ((uint64_t)c->r[rd] << 32) | c->r[rn];
+    uint64_t prod = (uint64_t)c->r[rm] * (uint64_t)c->r[rs];
+    uint64_t sum = acc + prod;
+    c->r[rn] = (uint32_t)sum;
+    c->r[rd] = (uint32_t)(sum >> 32);
+    return true;
+  }
+  if ((insn & 0x0F8000F0u) == 0x00800090u) {
+    /* Long multiply: UMULL/UMLAL/SMULL/SMLAL */
+    bool is_signed = (insn & (1u << 22)) == 0;
+    uint32_t lo, hi;
+    if (is_signed) {
+      int64_t prod = (int64_t)(int32_t)c->r[rm] * (int64_t)(int32_t)c->r[rs];
+      if (accumulate) prod += ((int64_t)c->r[rd] << 32) | c->r[rn];
+      lo = (uint32_t)prod;
+      hi = (uint32_t)((uint64_t)prod >> 32);
+    } else {
+      uint64_t prod = (uint64_t)c->r[rm] * (uint64_t)c->r[rs];
+      if (accumulate) prod += ((uint64_t)c->r[rd] << 32) | c->r[rn];
+      lo = (uint32_t)prod;
+      hi = (uint32_t)(prod >> 32);
+    }
+    c->r[rn] = lo;
+    c->r[rd] = hi;
+    if (s) set_nz(c, lo | hi);
+    return true;
+  }
+  uint32_t result = c->r[rm] * c->r[rs];
+  if (accumulate) result += c->r[rn];
+  c->r[rd] = result;
+  if (s) set_nz(c, result);
+  return true;
+}
+
+static bool arm_swap(Cpu *c, uint32_t insn) {
+  int rd = (int)((insn >> 12) & 15);
+  int rn = (int)((insn >> 16) & 15);
+  int rm = (int)(insn & 15);
+  bool byte = (insn & (1u << 22)) != 0;
+  gaddr addr = c->r[rn];
+  if (byte) {
+    uint8_t v = mem_r8(c, addr);
+    mem_w8(c, addr, (uint8_t)c->r[rm]);
+    c->r[rd] = v;
+  } else {
+    uint32_t v = mem_r32(c, addr);
+    mem_w32(c, addr, c->r[rm]);
+    c->r[rd] = v;
+  }
+  return true;
+}
+
+static bool arm_misc(Cpu *c, uint32_t insn, gaddr pc) {
+  if ((insn & 0x0FBF0FFFu) == 0x010F0000u) { /* MRS */
+    int rd = (int)((insn >> 12) & 15);
+    c->r[rd] = (insn & (1u << 22)) ? c->spsr : c->cpsr;
+    return true;
+  }
+  if ((insn & 0x0FB0FFF0u) == 0x0120F000u) { /* MSR register */
+    int rn = (int)(insn & 15);
+    int mask = (int)((insn >> 16) & 0xF);
+    uint32_t value = c->r[rn];
+    uint32_t new_cpsr = c->cpsr;
+    if (mask & 8) new_cpsr = (new_cpsr & ~CPSR_N) | (value & CPSR_N);
+    if (mask & 4) new_cpsr = (new_cpsr & ~CPSR_Z) | (value & CPSR_Z);
+    if (mask & 2) new_cpsr = (new_cpsr & ~CPSR_C) | (value & CPSR_C);
+    if (mask & 1) new_cpsr = (new_cpsr & ~CPSR_V) | (value & CPSR_V);
+    c->cpsr = new_cpsr;
+    return true;
+  }
+  if ((insn & 0x0FFFFFF0u) == 0x012FFF10u) { /* BX */
+    int rm = (int)(insn & 15);
+    uint32_t target = read_reg(c, rm, pc);
+    if (target & 1) c->cpsr |= CPSR_T; else c->cpsr &= ~CPSR_T;
+    c->r[15] = target & ~1u;
+    return true;
+  }
+  if ((insn & 0x0FFFFFF0u) == 0x012FFF30u) { /* BLX register */
+    int rm = (int)(insn & 15);
+    uint32_t target = read_reg(c, rm, pc);
+    c->r[14] = pc + 4;
+    if (target & 1) c->cpsr |= CPSR_T; else c->cpsr &= ~CPSR_T;
+    c->r[15] = target & ~1u;
+    return true;
+  }
+  if ((insn & 0x0FFF0FF0u) == 0x016F0F10u) { /* CLZ */
+    int rd = (int)((insn >> 12) & 15);
+    int rm = (int)(insn & 15);
+    uint32_t v = c->r[rm];
+    c->r[rd] = v ? (uint32_t)__builtin_clz(v) : 32;
+    return true;
+  }
+  if ((insn & 0x0FF000F0u) == 0x01200070u) { /* BKPT */
+    snprintf(c->fault, sizeof(c->fault), "BKPT at %08x", pc);
+    return false;
+  }
+  return false;
+}
+
+/* ------------------------------------------------------------------------- */
+/* ARM mode: media instructions (ARMv7 DSP extensions)                        */
+/* ------------------------------------------------------------------------- */
+
+static inline int media_rs(uint32_t insn) { return (int)((insn >> 8) & 15); }
+
+static bool arm_media(Cpu *c, uint32_t insn, gaddr pc) {
+  (void)pc;
+  int rd = (int)((insn >> 12) & 15);
+  int rn = (int)((insn >> 16) & 15);
+  int rm = (int)(insn & 15);
+
+  if ((insn & 0x0FFF0FF0u) == 0x06BF0F30u) { /* REV */
+    uint32_t v = c->r[rm];
+    c->r[rd] = ((v & 0xFF) << 24) | ((v & 0xFF00) << 8) | ((v >> 8) & 0xFF00) | ((v >> 24) & 0xFF);
+    return true;
+  }
+  if ((insn & 0x0FFF0FF0u) == 0x06BF0FB0u) { /* REV16 */
+    uint32_t v = c->r[rm];
+    c->r[rd] = ((v & 0x00FF00FF) << 8) | ((v >> 8) & 0x00FF00FF);
+    return true;
+  }
+  if ((insn & 0x0FFF0FF0u) == 0x06FF0FB0u) { /* REVSH */
+    uint32_t v = c->r[rm];
+    uint32_t r = ((v & 0xFF) << 8) | ((v >> 8) & 0xFF);
+    c->r[rd] = (uint32_t)(int32_t)(int16_t)r;
+    return true;
+  }
+  if ((insn & 0x0FFF03F0u) == 0x06AF0070u) { /* SXTB */
+    uint32_t rot = ((insn >> 10) & 3) * 8;
+    uint32_t v = ror32(c->r[rm], rot);
+    c->r[rd] = (uint32_t)(int32_t)(int8_t)v;
+    return true;
+  }
+  if ((insn & 0x0FFF03F0u) == 0x06BF0070u) { /* SXTH */
+    uint32_t rot = ((insn >> 10) & 3) * 8;
+    uint32_t v = ror32(c->r[rm], rot);
+    c->r[rd] = (uint32_t)(int32_t)(int16_t)v;
+    return true;
+  }
+  if ((insn & 0x0FFF03F0u) == 0x06EF0070u) { /* UXTB */
+    uint32_t rot = ((insn >> 10) & 3) * 8;
+    uint32_t v = ror32(c->r[rm], rot);
+    c->r[rd] = v & 0xFF;
+    return true;
+  }
+  if ((insn & 0x0FFF03F0u) == 0x06FF0070u) { /* UXTH */
+    uint32_t rot = ((insn >> 10) & 3) * 8;
+    uint32_t v = ror32(c->r[rm], rot);
+    c->r[rd] = v & 0xFFFF;
+    return true;
+  }
+  if ((insn & 0x0FE00070u) == 0x07C00010u) { /* BFI / BFC */
+    uint32_t lsb = (insn >> 7) & 31;
+    uint32_t msb = (insn >> 16) & 31;
+    uint32_t width = msb - lsb + 1;
+    uint32_t mask = (width >= 32) ? 0xFFFFFFFFu : (((1u << width) - 1) << lsb);
+    uint32_t src = (rn == 15) ? 0 : c->r[rn];
+    c->r[rd] = (c->r[rd] & ~mask) | ((src << lsb) & mask);
+    return true;
+  }
+  if ((insn & 0x0FE00070u) == 0x07E00050u) { /* UBFX */
+    uint32_t lsb = (insn >> 7) & 31;
+    uint32_t width = ((insn >> 16) & 31) + 1;
+    uint32_t v = c->r[rn] >> lsb;
+    c->r[rd] = (width >= 32) ? v : (v & ((1u << width) - 1));
+    return true;
+  }
+  if ((insn & 0x0FE00070u) == 0x07A00050u) { /* SBFX */
+    uint32_t lsb = (insn >> 7) & 31;
+    uint32_t width = ((insn >> 16) & 31) + 1;
+    uint32_t v = c->r[rn] >> lsb;
+    if (width < 32) v &= (1u << width) - 1;
+    c->r[rd] = (uint32_t)(int32_t)(v << (32 - width)) >> (32 - width);
+    return true;
+  }
+  if ((insn & 0x0FA00030u) == 0x06A00010u || (insn & 0x0FA00030u) == 0x06E00010u) { /* SSAT/USAT */
+    bool is_signed = (insn & 0x04000000u) == 0;
+    uint32_t sat = (insn >> 16) & 31;
+    uint32_t shift_imm = (insn >> 7) & 31;
+    int shift_type = (int)((insn >> 5) & 3);
+    int carry = 0;
+    uint32_t v = shift_value(shift_type, shift_imm, c->r[rm], &carry);
+    if (is_signed) {
+      int32_t min = -(int32_t)(1u << sat);
+      int32_t max = (int32_t)((1u << sat) - 1);
+      int32_t s = (int32_t)v;
+      if (s < min) { s = min; c->cpsr |= CPSR_Q; }
+      if (s > max) { s = max; c->cpsr |= CPSR_Q; }
+      c->r[rd] = (uint32_t)s;
+    } else {
+      uint32_t max = sat == 31 ? 0xFFFFFFFFu : ((1u << (sat + 1)) - 1);
+      if (v > max) { v = max; c->cpsr |= CPSR_Q; }
+      c->r[rd] = v;
+    }
+    return true;
+  }
+  if ((insn & 0x0FF00010u) == 0x06800010u) { /* PKHBT / PKHTB */
+    bool tb = (insn & (1u << 6)) != 0;
+    uint32_t shift_imm = (insn >> 7) & 31;
+    uint32_t v = c->r[rm];
+    if (tb) v = (shift_imm == 0) ? 0 : (v >> shift_imm); else v = v << shift_imm;
+    c->r[rd] = (c->r[rn] & 0xFFFF0000u) | (v & 0xFFFF);
+    return true;
+  }
+  if ((insn & 0x0FF000F0u) == 0x06800070u) { /* SEL */
+    uint32_t ge = c->cpsr; /* GE flags are not modelled: use N/Z as a cheap proxy */
+    (void)ge;
+    c->r[rd] = c->r[rn]; /* SEL is only emitted after SIMD compare ops (not used here) */
+    return true;
+  }
+  if ((insn & 0x0FF00FF0u) == 0x01600080u) { /* SMULxy */
+    bool top_a = (insn & (1u << 5)) != 0, top_b = (insn & (1u << 6)) != 0;
+    int16_t a = (int16_t)((top_a ? (c->r[rm] >> 16) : c->r[rm]) & 0xFFFF);
+    int16_t b = (int16_t)((top_b ? (c->r[media_rs(insn)] >> 16) : c->r[media_rs(insn)]) & 0xFFFF);
+    c->r[rd] = (uint32_t)((int32_t)a * (int32_t)b);
+    return true;
+  }
+  if ((insn & 0x0FF00FF0u) == 0x01000080u) { /* SMLAxy */
+    bool top_a = (insn & (1u << 5)) != 0, top_b = (insn & (1u << 6)) != 0;
+    int16_t a = (int16_t)((top_a ? (c->r[rm] >> 16) : c->r[rm]) & 0xFFFF);
+    int16_t b = (int16_t)((top_b ? (c->r[media_rs(insn)] >> 16) : c->r[media_rs(insn)]) & 0xFFFF);
+    uint32_t prod = (uint32_t)((int32_t)a * (int32_t)b);
+    uint64_t sum = (uint64_t)prod + c->r[rn];
+    c->r[rd] = (uint32_t)sum;
+    return true;
+  }
+  /* Saturating add/sub and the remaining DSP ops are not emitted by this app. */
+  return false;
+}
+
+/* ------------------------------------------------------------------------- */
+/* ARM mode: single load/store                                                */
+/* ------------------------------------------------------------------------- */
+
+static bool arm_ldst(Cpu *c, uint32_t insn, gaddr pc, bool register_offset) {
+  bool p = (insn & (1u << 24)) != 0;
+  bool u = (insn & (1u << 23)) != 0;
+  bool b = (insn & (1u << 22)) != 0;
+  bool w = (insn & (1u << 21)) != 0;
+  bool l = (insn & (1u << 20)) != 0;
+  int rn = (int)((insn >> 16) & 15);
+  int rd = (int)((insn >> 12) & 15);
+  uint32_t offset;
+  if (register_offset) {
+    int rm = (int)(insn & 15);
+    int type = (int)((insn >> 5) & 3);
+    uint32_t amount = (insn >> 7) & 31;
+    int carry = 0;
+    offset = shift_value(type, amount, read_reg(c, rm, pc), &carry);
+  } else {
+    offset = insn & 0xFFF;
+  }
+  uint32_t base = read_reg(c, rn, pc);
+  gaddr addr = p ? (u ? base + offset : base - offset) : base;
+  if (l) {
+    uint32_t v = b ? mem_r8(c, addr) : mem_r32(c, addr);
+    if (rd == 15) {
+      arm_write_pc(c, v);
+    } else {
+      c->r[rd] = v;
+    }
+  } else {
+    uint32_t v = c->r[rd];
+    if (rd == 15) v = pc + 12; /* STR pc stores pc+12 */
+    if (b) mem_w8(c, addr, (uint8_t)v); else mem_w32(c, addr, v);
+  }
+  if (!p || w) {
+    uint32_t newbase = u ? base + offset : base - offset;
+    if (rn != 15) c->r[rn] = newbase;
+  }
+  return true;
+}
+
+static bool arm_ldst_extra(Cpu *c, uint32_t insn, gaddr pc) {
+  bool p = (insn & (1u << 24)) != 0;
+  bool u = (insn & (1u << 23)) != 0;
+  bool i = (insn & (1u << 22)) != 0;
+  bool w = (insn & (1u << 21)) != 0;
+  bool l = (insn & (1u << 20)) != 0;
+  int rn = (int)((insn >> 16) & 15);
+  int rd = (int)((insn >> 12) & 15);
+  uint32_t offset, imm4h = (insn >> 8) & 0xF, imm4l = insn & 0xF;
+  if (i) {
+    int rm = (int)(insn & 15);
+    offset = read_reg(c, rm, pc);
+  } else {
+    offset = (imm4h << 4) | imm4l;
+  }
+  uint32_t base = read_reg(c, rn, pc);
+  gaddr addr = p ? (u ? base + offset : base - offset) : base;
+  /* Bits 7:4 select the operation:
+   *   1011 LDRH/STRH  1101 LDRD/LDRSB  1111 STRD/LDRSH */
+  uint32_t op = (insn >> 4) & 0xFu;
+  switch (op) {
+    case 0xB:
+      if (l) c->r[rd] = mem_r16(c, addr);
+      else mem_w16(c, addr, (uint16_t)c->r[rd]);
+      break;
+    case 0xD:
+      if (l) c->r[rd] = (uint32_t)(int32_t)(int8_t)mem_r8(c, addr);
+      else {
+        uint32_t lo = mem_r32(c, addr), hi = mem_r32(c, addr + 4);
+        c->r[rd] = lo;
+        if (rd < 15) c->r[rd + 1] = hi;
+      }
+      break;
+    case 0xF:
+      if (l) c->r[rd] = (uint32_t)(int32_t)(int16_t)mem_r16(c, addr);
+      else {
+        uint32_t lo = c->r[rd], hi = c->r[rd + 1];
+        mem_w32(c, addr, lo);
+        mem_w32(c, addr + 4, hi);
+      }
+      break;
+    default:
+      return false;
+  }
+  if (!p || w) {
+    uint32_t newbase = u ? base + offset : base - offset;
+    if (rn != 15) c->r[rn] = newbase;
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* ARM mode: LDM/STM                                                          */
+/* ------------------------------------------------------------------------- */
+
+static bool arm_ldm_stm(Cpu *c, uint32_t insn, gaddr pc) {
+  bool p = (insn & (1u << 24)) != 0;
+  bool u = (insn & (1u << 23)) != 0;
+  bool s = (insn & (1u << 22)) != 0;
+  bool w = (insn & (1u << 21)) != 0;
+  bool l = (insn & (1u << 20)) != 0;
+  int rn = (int)((insn >> 16) & 15);
+  uint32_t list = insn & 0xFFFF;
+  if (!list) return true; /* no-op */
+  uint32_t base = read_reg(c, rn, pc);
+  int count = __builtin_popcount(list);
+  gaddr addr;
+  if (u) addr = base + (p ? 4 : 0);
+  else addr = base - (gaddr)(count * 4) + (p ? 0 : 4);
+
+  bool branch = false;
+  uint32_t branch_pc = 0;
+  for (int i = 0; i < 16; i++) {
+    if (!(list & (1u << i))) continue;
+    if (l) {
+      uint32_t v = mem_r32(c, addr);
+      if (i == 15) {
+        branch = true;
+        branch_pc = v;
+      } else {
+        c->r[i] = v;
+      }
+    } else {
+      uint32_t v = c->r[i];
+      if (i == 15) v = pc + 12;
+      mem_w32(c, addr, v);
+    }
+    addr += 4;
+  }
+  if (w && rn != 15) {
+    uint32_t newbase = base + (u ? (uint32_t)(count * 4) : -(uint32_t)(count * 4));
+    c->r[rn] = newbase;
+  }
+  if (branch) {
+    if (s) c->cpsr = c->spsr;
+    arm_write_pc(c, branch_pc);
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------------- */
+/* ARM mode: branches, coprocessor, unconditional space                       */
+/* ------------------------------------------------------------------------- */
+
+static bool arm_branch(Cpu *c, uint32_t insn, gaddr pc) {
+  bool link = (insn & (1u << 24)) != 0;
+  int32_t off = (int32_t)(sext(insn & 0xFFFFFF, 24) << 2);
+  if (link) c->r[14] = pc + 4;
+  c->r[15] = pc + 8 + (uint32_t)off;
+  return true;
+}
+
+static bool arm_coproc(Cpu *c, uint32_t insn, gaddr pc) {
+  uint32_t coproc = (insn >> 8) & 0xF;
+  if (coproc == 10 || coproc == 11) return vfp_exec(c, insn, pc);
+  /* CP15 / other system coprocessors: cache maintenance, ignore. */
+  if (coproc == 15) return true;
+  return true;
+}
+
+static bool arm_uncond(Cpu *c, uint32_t insn, gaddr pc) {
+  /* Advanced SIMD (NEON) data processing lives in 0xF2xxxxxx / 0xF3xxxxxx. */
+  if ((insn & 0xFF000000u) == 0xF2000000u || (insn & 0xFF000000u) == 0xF3000000u)
+    return neon_exec(c, insn);
+  if ((insn & 0xFE000000u) == 0xFA000000u) { /* BLX immediate */
+    int32_t off = (int32_t)(sext(insn & 0xFFFFFF, 24) << 2) + ((insn >> 24) & 1 ? 2 : 0);
+    c->r[14] = pc + 4;
+    c->cpsr |= CPSR_T;
+    c->r[15] = pc + 8 + (uint32_t)off;
+    return true;
+  }
+  if ((insn & 0xFFFFFF00u) == 0xF57FF000u) return true;   /* DMB/DSB/ISB */
+  if ((insn & 0xFFF0F000u) == 0xF450F000u) return true;   /* PLD */
+  if ((insn & 0x0F000000u) == 0x0F000000u) {              /* SVC */
+    snprintf(c->fault, sizeof(c->fault), "unhandled SVC %u at %08x", insn & 0xFFFFFF, pc);
+    return false;
+  }
+  /* VFP unconditional encodings (none expected). */
+  return false;
+}
+
+/* ------------------------------------------------------------------------- */
+/* ARM step                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static bool arm_exec(Cpu *c, uint32_t insn, gaddr pc) {
+  uint32_t cond = insn >> 28;
+  if (cond == 0xF) return arm_uncond(c, insn, pc);
+  if (!cond_passed(c, cond)) { c->r[15] = pc + 4; return true; }
+
+  uint32_t cls = (insn >> 25) & 7;
+  switch (cls) {
+    case 0:
+    case 1: {
+      /* Data processing / multiply / miscellaneous. */
+      if ((insn & 0x90) == 0x90) {
+        if (insn & 0x60) return arm_ldst_extra(c, insn, pc);
+        if ((insn & 0x0F8000F0u) == 0x00800090u) return arm_multiply(c, insn);
+        if ((insn & 0x0F0000F0u) == 0x01000090u) return arm_swap(c, insn);
+        if ((insn & 0x0FF000F0u) == 0x00400090u) return arm_multiply(c, insn);
+        if ((insn & 0x0F0000F0u) == 0x00000090u) return arm_multiply(c, insn);
+      }
+      if ((insn & 0x01900000u) == 0x01000000u) {
+        if (arm_misc(c, insn, pc)) return true;
+        /* Not a miscellaneous instruction: fall through to data processing
+         * (TST/TEQ/CMP/CMN also live in this encoding space). */
+      }
+      if (cls == 1) return arm_dp_immediate(c, insn, pc);
+      return arm_dp_register(c, insn, pc);
+    }
+    case 2: {
+      if (insn & (1u << 25)) return arm_dp_immediate(c, insn, pc);
+      return arm_ldst(c, insn, pc, false);
+    }
+    case 3: {
+      if (insn & 0x10) return arm_media(c, insn, pc);
+      return arm_ldst(c, insn, pc, true);
+    }
+    case 4:
+      return arm_ldm_stm(c, insn, pc);
+    case 5:
+      return arm_branch(c, insn, pc);
+    case 6:
+    case 7:
+      return arm_coproc(c, insn, pc);
+    default:
+      return false;
+  }
+}
+
+bool arm_step(Cpu *c) {
+  gaddr pc = c->r[15];
+  uint32_t insn = mem_r32(c, pc);
+  if (c->fault[0]) return false;
+  c->r[15] = pc + 4;
+  if (!arm_exec(c, insn, pc)) {
+    if (!c->fault[0]) {
+      snprintf(c->fault, sizeof(c->fault), "undefined ARM instruction %08x at %08x", insn, pc);
+      c->fault_pc = pc;
+    }
+    return false;
+  }
+  return true;
+}

@@ -1,0 +1,104 @@
+# ---------------------------------------------------------------------------
+# Nintendo Switch project (devkitA64 + libnx).
+#
+# This file is included by ../CMakeLists.txt when IOSRT_TARGET=nx, and can also
+# be used standalone if it is copied to a scratch directory as CMakeLists.txt.
+# The supported one-liner (used by tools/build_nx.ps1) is:
+#
+#   cmake -S . -B build_nx -G Ninja \
+#         -DCMAKE_TOOLCHAIN_FILE=C:/devkitPro/cmake/Switch.cmake
+#
+# which selects nx automatically because the devkitPro toolchain sets
+# CMAKE_SYSTEM_NAME=NintendoSwitch.
+# ---------------------------------------------------------------------------
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
+  message(FATAL_ERROR
+    "The Switch build needs the devkitPro toolchain:\n"
+    "  cmake -S . -B build_nx -G Ninja "
+    "-DCMAKE_TOOLCHAIN_FILE=<devkitPro>/cmake/Switch.cmake -DIOSRT_TARGET=nx\n"
+    "(DEVKITPRO must be set in MSYS form, e.g. /opt/devkitpro)")
+endif()
+
+if(NOT CMAKE_PROJECT_NAME)
+  cmake_minimum_required(VERSION 3.20)
+  project(zombieinfection_nx VERSION 1.0.0 LANGUAGES C)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources.cmake")
+
+option(IOSRT_BUILD_FULL "Build the full runtime .nro (needs game/zombieinfection/main_*.c)" ON)
+option(IOSRT_BUILD_SMOKE "Build the platform smoke test .nro" ON)
+
+# Text console: on for Debug builds, off for Release (it steals the only
+# default window, and plat_present_rgba() has to shut it down to get it back).
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(_iosrt_console_default ON)
+else()
+  set(_iosrt_console_default OFF)
+endif()
+option(IOSRT_NX_CONSOLE "Initialise the libnx text console at boot" ${_iosrt_console_default})
+
+message(STATUS "iosrt: Switch build with ${CMAKE_C_COMPILER} (console=${IOSRT_NX_CONSOLE})")
+iosrt_report_targets()
+
+# --- icon + metadata -------------------------------------------------------
+if(NOT EXISTS "${IOSRT_ICON}")
+  message(WARNING
+    "iosrt: ${IOSRT_ICON} is missing; falling back to the libnx default icon.\n"
+    "       Regenerate it with: work\\.venv\\Scripts\\python.exe game/zombieinfection/assets/make_icon.py")
+  set(IOSRT_ICON "${NX_DEFAULT_ICON}")
+endif()
+
+if(NOT NX_NACPTOOL_EXE)
+  message(FATAL_ERROR "iosrt: nacptool not found (install switch-tools / switch-nacptool)")
+endif()
+set(IOSRT_NACP "${CMAKE_BINARY_DIR}/zombieinfection.nacp")
+nx_generate_nacp(OUTPUT "${IOSRT_NACP}"
+  NAME "Zombie Infection"
+  AUTHOR "iOSRuntime_nx"
+  VERSION "1.0.0")
+
+if(IOSRT_NX_CONSOLE)
+  set(IOSRT_NX_CONSOLE_DEFINE 1)
+else()
+  set(IOSRT_NX_CONSOLE_DEFINE 0)
+endif()
+
+# --- smoke test: platform_nx.c + log.c + the test only ---------------------
+if(IOSRT_BUILD_SMOKE)
+  add_executable(zombieinfection_smoke
+    "${IOSRT_TEST_DIR}/nx_smoke.c"
+    "${IOSRT_PLATFORM_NX_SOURCE}"
+    "${IOSRT_LOG_SOURCE}"
+  )
+  set_target_properties(zombieinfection_smoke PROPERTIES OUTPUT_NAME "smoke")
+  target_include_directories(zombieinfection_smoke PRIVATE "${IOSRT_INCLUDE_DIR}")
+  target_compile_definitions(zombieinfection_smoke PRIVATE
+    IOSRT_NX_CONSOLE=${IOSRT_NX_CONSOLE_DEFINE})
+  iosrt_set_common_flags(zombieinfection_smoke)
+  target_link_libraries(zombieinfection_smoke PRIVATE nx)
+  nx_create_nro(zombieinfection_smoke_nro
+    TARGET zombieinfection_smoke
+    OUTPUT "${CMAKE_BINARY_DIR}/smoke.nro"
+    ICON "${IOSRT_ICON}"
+    NACP "${IOSRT_NACP}")
+endif()
+
+# --- full runtime ----------------------------------------------------------
+if(IOSRT_BUILD_FULL AND IOSRT_GAME_MAIN_SOURCES)
+  add_executable(zombieinfection_nx
+    ${IOSRT_CORE_SOURCES}
+    ${IOSRT_GAME_SOURCES}
+    "${IOSRT_PLATFORM_NX_SOURCE}"
+  )
+  target_include_directories(zombieinfection_nx PRIVATE "${IOSRT_INCLUDE_DIR}")
+  target_compile_definitions(zombieinfection_nx PRIVATE
+    IOSRT_NX_CONSOLE=${IOSRT_NX_CONSOLE_DEFINE})
+  iosrt_set_common_flags(zombieinfection_nx)
+  target_link_libraries(zombieinfection_nx PRIVATE nx)
+  nx_create_nro(zombieinfection_nro
+    TARGET zombieinfection_nx
+    OUTPUT "${CMAKE_BINARY_DIR}/zombieinfection.nro"
+    ICON "${IOSRT_ICON}"
+    NACP "${IOSRT_NACP}")
+endif()

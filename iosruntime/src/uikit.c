@@ -1,0 +1,1131 @@
+/**
+ * @file uikit.c
+ * @brief UIKit, QuartzCore (EAGL) and the application run loop.
+ *
+ * UIApplicationMain is the entry point of the application after main(): it
+ * creates the UIApplication singleton, loads the main window nib (emulated in
+ * code: the nib only contains a UIWindow, an EAGLView and the app delegate
+ * object with their outlet connections), sends
+ * -applicationDidFinishLaunching: and then runs the run loop, which fires
+ * NSTimers (the game's frame timer) and pumps input.
+ *
+ * UIView state is kept in a side table because the application subclasses
+ * UIView with instanceStart = 0x24; writing past that would overwrite EAGLView's
+ * own ivars.
+ */
+#include "iosrt/host.h"
+#include "iosrt/runtime.h"
+#include "iosrt/log.h"
+#include "iosrt/platform.h"
+#include "iosrt/gles.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define TAG "uikit"
+
+extern GuestMem *g_guest_mem;
+extern Cpu *g_cpu;
+
+static gaddr g_cls_uiapplication, g_cls_uiwindow, g_cls_uiview, g_cls_uiviewcontroller;
+static gaddr g_cls_uiscreen, g_cls_uidevice, g_cls_uicolor, g_cls_uifont, g_cls_uiimage;
+static gaddr g_cls_uilabel, g_cls_uibutton, g_cls_uiimageview, g_cls_uiactivityindicator;
+static gaddr g_cls_uialertview, g_cls_uiaccelerometer, g_cls_nscoder, g_cls_eaglcontext;
+static gaddr g_cls_eagllayer;
+
+static gaddr g_app, g_window, g_glview, g_delegate, g_screen;
+
+typedef struct ViewExtra {
+  gaddr obj;
+  gaddr superview;
+  gaddr subviews; /* HostArray* */
+  uint32_t background;
+  float alpha;
+  uint8_t hidden, user_interaction, multiple_touch, opaque, clips;
+  uint32_t autoresize;
+  uint32_t tag;
+  float cx, cy; /* center override */
+} ViewExtra;
+
+#define MAX_VIEWS 1024
+static ViewExtra g_views[MAX_VIEWS];
+static int g_nviews;
+
+typedef struct ControllerExtra {
+  gaddr obj;
+  gaddr view;
+  gaddr title;
+} ControllerExtra;
+#define MAX_CONTROLLERS 128
+static ControllerExtra g_controllers[MAX_CONTROLLERS];
+static int g_ncontrollers;
+
+static ViewExtra *view_extra(gaddr obj, bool create) {
+  for (int i = 0; i < g_nviews; i++)
+    if (g_views[i].obj == obj) return &g_views[i];
+  if (!create || g_nviews >= MAX_VIEWS) return NULL;
+  ViewExtra *v = &g_views[g_nviews++];
+  memset(v, 0, sizeof(*v));
+  v->obj = obj;
+  v->alpha = 1.0f;
+  v->user_interaction = 1;
+  v->autoresize = 2; /* flexible width */
+  return v;
+}
+
+static ControllerExtra *controller_extra(gaddr obj, bool create) {
+  for (int i = 0; i < g_ncontrollers; i++)
+    if (g_controllers[i].obj == obj) return &g_controllers[i];
+  if (!create || g_ncontrollers >= MAX_CONTROLLERS) return NULL;
+  ControllerExtra *c = &g_controllers[g_ncontrollers++];
+  memset(c, 0, sizeof(*c));
+  c->obj = obj;
+  return c;
+}
+
+#define VIEW(obj) ((HostView *)g2h(g_guest_mem, (gaddr)(obj)))
+#define STR(obj) ((HostString *)g2h(g_guest_mem, (gaddr)(obj)))
+
+static HostRect screen_rect(void) {
+  HostRect r;
+  r.x = 0;
+  r.y = 0;
+  r.w = (float)(swgl_width() ? swgl_width() : 320);
+  r.h = (float)(swgl_height() ? swgl_height() : 480);
+  return r;
+}
+
+static uint32_t rect_bits(float v) {
+  uint32_t b;
+  memcpy(&b, &v, 4);
+  return b;
+}
+
+/* Guests pass CGRect by value: in registers r2..r3 + stack for 4 floats. */
+static HostRect arg_rect(Cpu *cpu, int first) {
+  uint32_t w0 = cpu_arg(cpu, first), w1 = cpu_arg(cpu, first + 1);
+  uint32_t w2 = cpu_arg(cpu, first + 2), w3 = cpu_arg(cpu, first + 3);
+  HostRect r;
+  memcpy(&r.w, &w0, 4);
+  memcpy(&r.h, &w1, 4);
+  memcpy(&r.x, &w2, 4);
+  memcpy(&r.y, &w3, 4);
+  return r;
+}
+
+static HostPoint arg_point(Cpu *cpu, int first) {
+  HostPoint p;
+  uint32_t a = cpu_arg(cpu, first), b = cpu_arg(cpu, first + 1);
+  memcpy(&p.x, &a, 4);
+  memcpy(&p.y, &b, 4);
+  return p;
+}
+
+static uint32_t noop(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 0;
+}
+static uint32_t ret_self(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  return self;
+}
+static uint32_t ret_true(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 1;
+}
+static uint32_t ret_zero(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* UIView                                                                     */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t view_alloc(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)s; (void)a2; (void)a3;
+  uint32_t obj = objc_new_object(cls, 0);
+  if (obj) {
+    ViewExtra *e = view_extra(obj, true);
+    if (e) {
+      HostRect r = screen_rect();
+      ((HostView *)g2h(g_guest_mem, obj))->frame = r;
+    }
+  }
+  (void)c;
+  return obj;
+}
+static uint32_t view_init_frame(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)s; (void)a2; (void)a3;
+  HostRect r = arg_rect(c, 2);
+  VIEW(self)->frame = r;
+  ViewExtra *e = view_extra(self, true);
+  if (e) {
+    e->cx = r.x + r.w * 0.5f;
+    e->cy = r.y + r.h * 0.5f;
+  }
+  return self;
+}
+static uint32_t view_init_coder(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  ViewExtra *e = view_extra(self, true);
+  if (e) {
+    HostRect r = screen_rect();
+    VIEW(self)->frame = r;
+    e->cx = r.w * 0.5f;
+    e->cy = r.h * 0.5f;
+  }
+  return self;
+}
+static uint32_t view_frame(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)s; (void)a2; (void)a3;
+  HostRect r = VIEW(self)->frame;
+  /* Small structs are returned in r0..r3 (AAPCS): {x,y,w,h} as floats. */
+  c->r[0] = rect_bits(r.x);
+  c->r[1] = rect_bits(r.y);
+  c->r[2] = rect_bits(r.w);
+  c->r[3] = rect_bits(r.h);
+  return rect_bits(r.x);
+}
+static uint32_t view_set_frame(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)s; (void)a2; (void)a3;
+  HostRect r = arg_rect(c, 2);
+  VIEW(self)->frame = r;
+  return 0;
+}
+static uint32_t view_bounds(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  HostRect r = VIEW(self)->frame;
+  r.x = 0;
+  r.y = 0;
+  c->r[0] = rect_bits(r.x);
+  c->r[1] = rect_bits(r.y);
+  c->r[2] = rect_bits(r.w);
+  c->r[3] = rect_bits(r.h);
+  (void)s; (void)a2; (void)a3;
+  return rect_bits(r.x);
+}
+static uint32_t view_set_bounds(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 0;
+}
+static uint32_t view_center(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  ViewExtra *e = view_extra(self, false);
+  HostView *v = VIEW(self);
+  float cx = e ? e->cx : v->frame.x + v->frame.w * 0.5f;
+  float cy = e ? e->cy : v->frame.y + v->frame.h * 0.5f;
+  c->r[0] = rect_bits(cx);
+  c->r[1] = rect_bits(cy);
+  (void)s; (void)a2; (void)a3;
+  return rect_bits(cx);
+}
+static uint32_t view_set_center(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  HostPoint p = arg_point(c, 2);
+  ViewExtra *e = view_extra(self, true);
+  if (e) {
+    e->cx = p.x;
+    e->cy = p.y;
+  }
+  (void)s; (void)a3;
+  return 0;
+}
+static uint32_t view_add_subview(Cpu *c, uint32_t self, uint32_t s, uint32_t child, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  if (!self || !child) return 0;
+  ViewExtra *ce = view_extra(child, true);
+  if (ce->superview) return 0;
+  ce->superview = self;
+  ViewExtra *pe = view_extra(self, true);
+  if (!pe->subviews) {
+    HostArray *a = host_array_new(objc_class_named("NSArray"), 4, true);
+    pe->subviews = a ? h2g(g_guest_mem, a) : 0;
+  }
+  if (pe->subviews) host_array_add(pe->subviews, child);
+  return 0;
+}
+static uint32_t view_remove_from_super(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  ViewExtra *e = view_extra(self, false);
+  if (e) e->superview = 0;
+  return 0;
+}
+static uint32_t view_superview(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  ViewExtra *e = view_extra(self, false);
+  return e ? e->superview : 0;
+}
+static uint32_t view_subviews(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  ViewExtra *e = view_extra(self, true);
+  if (!e->subviews) {
+    HostArray *a = host_array_new(objc_class_named("NSArray"), 4, true);
+    e->subviews = a ? h2g(g_guest_mem, a) : 0;
+  }
+  return e->subviews;
+}
+static uint32_t view_set_bg(Cpu *c, uint32_t self, uint32_t s, uint32_t color, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  ViewExtra *e = view_extra(self, true);
+  if (e && color) {
+    gaddr isa = *(uint32_t *)g2h(g_guest_mem, color);
+    if (isa == g_cls_uicolor) {
+      HostColor *col = (HostColor *)g2h(g_guest_mem, color);
+      uint32_t r = (uint32_t)(col->r * 255.0f), g = (uint32_t)(col->g * 255.0f);
+      uint32_t b = (uint32_t)(col->b * 255.0f), a = (uint32_t)(col->a * 255.0f);
+      e->background = (a << 24) | (b << 16) | (g << 8) | r;
+    }
+  }
+  return 0;
+}
+static uint32_t view_bg(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 0;
+}
+static uint32_t view_set_alpha(Cpu *c, uint32_t self, uint32_t s, uint32_t bits, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  ViewExtra *e = view_extra(self, true);
+  if (e) memcpy(&e->alpha, &bits, 4);
+  return 0;
+}
+static uint32_t view_alpha(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  ViewExtra *e = view_extra(self, false);
+  float a = e ? e->alpha : 1.0f;
+  (void)c; (void)s; (void)a2; (void)a3;
+  return rect_bits(a);
+}
+static uint32_t view_set_hidden(Cpu *c, uint32_t self, uint32_t s, uint32_t v, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  ViewExtra *e = view_extra(self, true);
+  if (e) e->hidden = v ? 1 : 0;
+  return 0;
+}
+static uint32_t view_hidden(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  ViewExtra *e = view_extra(self, false);
+  (void)c; (void)s; (void)a2; (void)a3;
+  return e ? e->hidden : 0;
+}
+static uint32_t view_set_flag(Cpu *c, uint32_t self, uint32_t s, uint32_t v, uint32_t a3) {
+  (void)c; (void)s; (void)v; (void)a3;
+  (void)self;
+  return 0;
+}
+static uint32_t view_layer(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  static gaddr s_layer;
+  (void)self;
+  if (!s_layer) s_layer = objc_new_object(g_cls_eagllayer, 0);
+  return s_layer;
+}
+static uint32_t view_set_tag(Cpu *c, uint32_t self, uint32_t s, uint32_t v, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  ViewExtra *e = view_extra(self, true);
+  if (e) e->tag = v;
+  return 0;
+}
+static uint32_t view_tag(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  ViewExtra *e = view_extra(self, false);
+  (void)c; (void)s; (void)a2; (void)a3;
+  return e ? e->tag : 0;
+}
+static uint32_t view_layout_subviews(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 0;
+}
+
+static const ObjcMethod m_uiview[] = {
+    {"alloc", view_alloc},
+    {"init", ret_self},
+    {"initWithFrame:", view_init_frame},
+    {"initWithCoder:", view_init_coder},
+    {"frame", view_frame},
+    {"setFrame:", view_set_frame},
+    {"bounds", view_bounds},
+    {"setBounds:", view_set_bounds},
+    {"center", view_center},
+    {"setCenter:", view_set_center},
+    {"addSubview:", view_add_subview},
+    {"removeFromSuperview", view_remove_from_super},
+    {"superview", view_superview},
+    {"subviews", view_subviews},
+    {"setBackgroundColor:", view_set_bg},
+    {"backgroundColor", view_bg},
+    {"setAlpha:", view_set_alpha},
+    {"alpha", view_alpha},
+    {"setHidden:", view_set_hidden},
+    {"isHidden", view_hidden},
+    {"hidden", view_hidden},
+    {"setUserInteractionEnabled:", view_set_flag},
+    {"setMultipleTouchEnabled:", view_set_flag},
+    {"setOpaque:", view_set_flag},
+    {"setClearsContextBeforeDrawing:", view_set_flag},
+    {"setAutoresizesSubviews:", view_set_flag},
+    {"setAutoresizingMask:", view_set_flag},
+    {"setContentMode:", view_set_flag},
+    {"setClipsToBounds:", view_set_flag},
+    {"setNeedsDisplay", noop},
+    {"setNeedsLayout", noop},
+    {"layoutSubviews", view_layout_subviews},
+    {"layoutIfNeeded", noop},
+    {"drawRect:", noop},
+    {"layer", view_layer},
+    {"setTag:", view_set_tag},
+    {"tag", view_tag},
+    {"bringSubviewToFront:", noop},
+    {"sendSubviewToBack:", noop},
+    {"setTransform:", noop},
+    {"sizeToFit", noop},
+    {"description", ret_self},
+};
+
+/* ------------------------------------------------------------------------- */
+/* UIWindow                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t window_init_frame(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  view_init_frame(c, self, s, a2, a3);
+  return self;
+}
+static uint32_t window_make_key(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  ((HostWindow *)g2h(g_guest_mem, self))->key = true;
+  ((HostWindow *)g2h(g_guest_mem, self))->visible = true;
+  g_window = self;
+  return 0;
+}
+static uint32_t window_is_key(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  return self == g_window ? 1 : 0;
+}
+static const ObjcMethod m_uiwindow[] = {
+    {"initWithFrame:", window_init_frame},
+    {"initWithCoder:", view_init_coder},
+    {"makeKeyAndVisible", window_make_key},
+    {"makeKeyWindow", window_make_key},
+    {"isKeyWindow", window_is_key},
+};
+static const ObjcMethod m_uiwindow_class[] = {{"alloc", view_alloc}, {"new", view_alloc}};
+
+/* ------------------------------------------------------------------------- */
+/* UIApplication                                                              */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t app_shared(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)cls; (void)s; (void)a2; (void)a3;
+  if (!g_app) g_app = objc_new_object(g_cls_uiapplication, 0);
+  return g_app;
+}
+static uint32_t app_delegate(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return g_delegate;
+}
+static uint32_t app_set_delegate(Cpu *c, uint32_t self, uint32_t s, uint32_t value, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a3;
+  g_delegate = value;
+  objc_retain(value);
+  return 0;
+}
+static uint32_t app_key_window(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return g_window;
+}
+static uint32_t app_set_statusbar(Cpu *c, uint32_t self, uint32_t s, uint32_t hidden, uint32_t anim) {
+  (void)c; (void)self; (void)s; (void)anim;
+  ((HostApplication *)g2h(g_guest_mem, self ? self : g_app))->status_bar_hidden = hidden ? true : false;
+  return 0;
+}
+static const ObjcMethod m_uiapplication[] = {
+    {"delegate", app_delegate},
+    {"setDelegate:", app_set_delegate},
+    {"keyWindow", app_key_window},
+    {"window", app_key_window},
+    {"setStatusBarHidden:animated:", app_set_statusbar},
+    {"setStatusBarHidden:", app_set_statusbar},
+    {"setStatusBarOrientation:animated:", noop},
+    {"setStatusBarOrientation:", noop},
+    {"statusBarOrientation", ret_zero},
+    {"setStatusBarStyle:animated:", noop},
+    {"openURL:", ret_true},
+    {"canOpenURL:", ret_true},
+    {"setIdleTimerDisabled:", noop},
+    {"beginIgnoringInteractionEvents", noop},
+    {"endIgnoringInteractionEvents", noop},
+    {"applicationFrame", view_frame},
+};
+static const ObjcMethod m_uiapplication_class[] = {
+    {"sharedApplication", app_shared},
+};
+
+/* ------------------------------------------------------------------------- */
+/* UIViewController                                                           */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t vc_alloc(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  return objc_new_object(cls, 0);
+}
+static uint32_t vc_init(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  controller_extra(self, true);
+  return self;
+}
+static uint32_t vc_init_nib(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  controller_extra(self, true);
+  return self;
+}
+static uint32_t vc_view(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  ControllerExtra *e = controller_extra(self, true);
+  if (!e->view) {
+    gaddr v = objc_new_object(g_cls_uiview, 0);
+    VIEW(v)->frame = screen_rect();
+    e->view = v;
+  }
+  return e->view;
+}
+static uint32_t vc_set_view(Cpu *c, uint32_t self, uint32_t s, uint32_t view, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  ControllerExtra *e = controller_extra(self, true);
+  e->view = view;
+  return 0;
+}
+static uint32_t vc_should_rotate(Cpu *c, uint32_t self, uint32_t s, uint32_t orientation, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a3;
+  return (orientation == 3 || orientation == 4) ? 1 : 0; /* landscape only */
+}
+static const ObjcMethod m_uiviewcontroller[] = {
+    {"init", vc_init},
+    {"initWithNibName:bundle:", vc_init_nib},
+    {"view", vc_view},
+    {"setView:", vc_set_view},
+    {"viewDidLoad", noop},
+    {"viewDidUnload", noop},
+    {"viewWillAppear:", noop},
+    {"viewDidAppear:", noop},
+    {"viewWillDisappear:", noop},
+    {"viewDidDisappear:", noop},
+    {"didReceiveMemoryWarning", noop},
+    {"shouldAutorotateToInterfaceOrientation:", vc_should_rotate},
+    {"presentModalViewController:animated:", noop},
+    {"dismissModalViewControllerAnimated:", noop},
+    {"setWantsFullScreenLayout:", noop},
+    {"setTitle:", noop},
+    {"title", ret_zero},
+    {"navigationController", ret_zero},
+    {"tabBarController", ret_zero},
+    {"interfaceOrientation", ret_zero},
+    {"setHidesBottomBarWhenPushed:", noop},
+};
+static const ObjcMethod m_uiviewcontroller_class[] = {{"alloc", vc_alloc}};
+
+/* ------------------------------------------------------------------------- */
+/* UIScreen / UIDevice                                                        */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t screen_main(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)cls; (void)s; (void)a2; (void)a3;
+  if (!g_screen) g_screen = objc_new_object(g_cls_uiscreen, 0);
+  return g_screen;
+}
+static uint32_t screen_bounds(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  HostRect r = screen_rect();
+  c->r[0] = rect_bits(r.x);
+  c->r[1] = rect_bits(r.y);
+  c->r[2] = rect_bits(r.w);
+  c->r[3] = rect_bits(r.h);
+  (void)self; (void)s; (void)a2; (void)a3;
+  return rect_bits(r.x);
+}
+static uint32_t screen_scale(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return rect_bits(1.0f);
+}
+static const ObjcMethod m_uiscreen[] = {
+    {"bounds", screen_bounds}, {"applicationFrame", screen_bounds}, {"scale", screen_scale},
+};
+static const ObjcMethod m_uiscreen_class[] = {{"mainScreen", screen_main}};
+
+static gaddr g_device;
+static uint32_t device_current(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)cls; (void)s; (void)a2; (void)a3;
+  if (!g_device) g_device = objc_new_object(g_cls_uidevice, 0);
+  return g_device;
+}
+static uint32_t device_string(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)a2; (void)a3;
+  const char *sel = objc_selector_name(s);
+  if (strcmp(sel, "systemVersion") == 0) return host_nsstring("3.2");
+  if (strcmp(sel, "model") == 0) return host_nsstring("iPad");
+  if (strcmp(sel, "name") == 0) return host_nsstring("iPad");
+  if (strcmp(sel, "uniqueIdentifier") == 0) return host_nsstring("00000000-0000-0000-0000-000000000000");
+  if (strcmp(sel, "localizedModel") == 0) return host_nsstring("iPad");
+  return host_nsstring("");
+}
+static uint32_t device_int(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 0;
+}
+static const ObjcMethod m_uidevice[] = {
+    {"systemVersion", device_string}, {"model", device_string}, {"name", device_string},
+    {"uniqueIdentifier", device_string}, {"localizedModel", device_string},
+    {"userInterfaceIdiom", device_int}, {"orientation", device_int},
+    {"beginGeneratingDeviceOrientationNotifications", noop},
+    {"endGeneratingDeviceOrientationNotifications", noop},
+    {"setBatteryMonitoringEnabled:", noop}, {"batteryLevel", device_int},
+    {"batteryState", device_int}, {"setProximityMonitoringEnabled:", noop},
+    {"playInputClick", noop},
+};
+static const ObjcMethod m_uidevice_class[] = {{"currentDevice", device_current}};
+
+/* ------------------------------------------------------------------------- */
+/* UIColor / UIFont / UIImage                                                 */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t color_make(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s;
+  gaddr obj = objc_new_object(g_cls_uicolor, sizeof(HostColor) - sizeof(HostObj));
+  if (!obj) return 0;
+  HostColor *col = (HostColor *)g2h(g_guest_mem, obj);
+  const char *sel = objc_selector_name(s);
+  if (strstr(sel, "White")) {
+    float w;
+    memcpy(&w, &a2, 4);
+    float a;
+    memcpy(&a, &a3, 4);
+    col->r = col->g = col->b = w;
+    col->a = a;
+  } else if (strcmp(sel, "colorWithRed:green:blue:alpha:") == 0) {
+    memcpy(&col->r, &a2, 4);
+    memcpy(&col->g, &a3, 4);
+    col->b = 0;
+    col->a = 1;
+  } else {
+    col->r = col->g = col->b = 0;
+    col->a = 1;
+  }
+  return obj;
+}
+static uint32_t color_black(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)cls; (void)s; (void)a2; (void)a3;
+  gaddr obj = objc_new_object(g_cls_uicolor, sizeof(HostColor) - sizeof(HostObj));
+  HostColor *col = (HostColor *)g2h(g_guest_mem, obj);
+  col->r = col->g = col->b = 0;
+  col->a = 1;
+  return obj;
+}
+static uint32_t color_white(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  gaddr obj = color_black(c, cls, s, a2, a3);
+  HostColor *col = (HostColor *)g2h(g_guest_mem, obj);
+  col->r = col->g = col->b = 1;
+  return obj;
+}
+static uint32_t color_clear(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  gaddr obj = color_black(c, cls, s, a2, a3);
+  ((HostColor *)g2h(g_guest_mem, obj))->a = 0;
+  return obj;
+}
+static const ObjcMethod m_uicolor_class[] = {
+    {"colorWithRed:green:blue:alpha:", color_make},
+    {"colorWithWhite:alpha:", color_make},
+    {"blackColor", color_black},
+    {"whiteColor", color_white},
+    {"clearColor", color_clear},
+    {"redColor", color_black},
+    {"greenColor", color_black},
+    {"blueColor", color_black},
+    {"grayColor", color_black},
+    {"yellowColor", color_black},
+};
+
+static uint32_t font_make(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)cls; (void)s;
+  gaddr obj = objc_new_object(g_cls_uifont, sizeof(HostFont) - sizeof(HostObj));
+  if (!obj) return 0;
+  HostFont *f = (HostFont *)g2h(g_guest_mem, obj);
+  memcpy(&f->size, &a2, 4);
+  if (f->size <= 0 || f->size > 200) f->size = 12;
+  f->bold = strstr(objc_selector_name(s), "bold") != NULL;
+  return obj;
+}
+static uint32_t font_size(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  return rect_bits(((HostFont *)g2h(g_guest_mem, self))->size);
+}
+static uint32_t font_metric(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)s; (void)a2; (void)a3;
+  HostFont *f = (HostFont *)g2h(g_guest_mem, self);
+  const char *sel = objc_selector_name(s);
+  float v = f->size;
+  if (strcmp(sel, "ascender") == 0) v = f->size * 0.8f;
+  else if (strcmp(sel, "descender") == 0) v = -f->size * 0.2f;
+  else if (strcmp(sel, "lineHeight") == 0) v = f->size * 1.2f;
+  (void)c;
+  return rect_bits(v);
+}
+static const ObjcMethod m_uifont[] = {
+    {"pointSize", font_size}, {"size", font_size}, {"ascender", font_metric},
+    {"descender", font_metric}, {"lineHeight", font_metric}, {"leading", font_metric},
+};
+static const ObjcMethod m_uifont_class[] = {
+    {"systemFontOfSize:", font_make},
+    {"boldSystemFontOfSize:", font_make},
+    {"fontWithName:size:", font_make},
+    {"familyNames", noop},
+};
+
+static uint32_t image_make(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  gaddr obj = objc_new_object(g_cls_uiimage, sizeof(HostImage) - sizeof(HostObj));
+  if (!obj) return 0;
+  HostImage *img = (HostImage *)g2h(g_guest_mem, obj);
+  img->width = 1;
+  img->height = 1;
+  img->pixels = gmem_calloc(g_guest_mem, 1, 4);
+  if (a2 && strcmp(objc_selector_name(s), "imageNamed:") == 0) img->name = a2;
+  return obj;
+}
+static uint32_t image_size(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)s; (void)a2; (void)a3;
+  HostImage *img = (HostImage *)g2h(g_guest_mem, self);
+  c->r[0] = rect_bits((float)img->width);
+  c->r[1] = rect_bits((float)img->height);
+  return rect_bits((float)img->width);
+}
+static uint32_t image_cgimage(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 0;
+}
+static const ObjcMethod m_uiimage[] = {
+    {"size", image_size}, {"CGImage", image_cgimage}, {"drawAtPoint:", noop},
+    {"drawInRect:", noop}, {"scale", font_size},
+};
+static const ObjcMethod m_uiimage_class[] = {
+    {"imageNamed:", image_make},
+    {"imageWithContentsOfFile:", image_make},
+    {"imageWithData:", image_make},
+};
+
+/* ------------------------------------------------------------------------- */
+/* UILabel / UIButton / UIImageView / UIActivityIndicatorView                 */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t label_init(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  view_init_frame(c, self, s, a2, a3);
+  return self;
+}
+static uint32_t label_set_text(Cpu *c, uint32_t self, uint32_t s, uint32_t text, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  ViewExtra *e = view_extra(self, true);
+  if (e) e->tag = text; /* reuse tag as text storage for labels */
+  return 0;
+}
+static uint32_t label_text(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  ViewExtra *e = view_extra(self, false);
+  (void)c; (void)s; (void)a2; (void)a3;
+  return e ? e->tag : 0;
+}
+static const ObjcMethod m_uilabel[] = {
+    {"initWithFrame:", label_init}, {"initWithCoder:", view_init_coder},
+    {"setText:", label_set_text},   {"text", label_text},
+    {"setFont:", noop},             {"setTextColor:", noop},
+    {"setTextAlignment:", noop},    {"setBackgroundColor:", view_set_bg},
+    {"setNumberOfLines:", noop},    {"setAdjustsFontSizeToFitWidth:", noop},
+    {"setBaselineAdjustment:", noop}, {"setShadowColor:", noop}, {"setShadowOffset:", noop},
+};
+static const ObjcMethod m_uilabel_class[] = {{"alloc", view_alloc}};
+
+static gaddr g_button_target;
+static uint32_t g_button_action;
+static uint32_t button_class(Cpu *c, uint32_t cls, uint32_t s, uint32_t type, uint32_t a3) {
+  (void)c; (void)cls; (void)s; (void)type; (void)a3;
+  return view_alloc(c, g_cls_uibutton, 0, 0, 0);
+}
+static uint32_t button_add_target(Cpu *c, uint32_t self, uint32_t s, uint32_t target, uint32_t action) {
+  (void)c; (void)s;
+  (void)self;
+  g_button_target = target;
+  g_button_action = action;
+  return 0;
+}
+static const ObjcMethod m_uibutton[] = {
+    {"initWithFrame:", label_init}, {"initWithCoder:", view_init_coder},
+    {"setTitle:forState:", label_set_text}, {"titleForState:", label_text},
+    {"setBackgroundImage:forState:", noop}, {"setImage:forState:", noop},
+    {"addTarget:action:forControlEvents:", button_add_target},
+    {"setEnabled:", noop}, {"titleLabel", ret_zero}, {"imageView", ret_zero},
+};
+static const ObjcMethod m_uibutton_class[] = {{"buttonWithType:", button_class}};
+
+static uint32_t imageview_init_image(Cpu *c, uint32_t self, uint32_t s, uint32_t image, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  ViewExtra *e = view_extra(self, true);
+  if (e) e->tag = image;
+  return self;
+}
+static uint32_t imageview_image(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  ViewExtra *e = view_extra(self, false);
+  (void)c; (void)s; (void)a2; (void)a3;
+  return e ? e->tag : 0;
+}
+static const ObjcMethod m_uiimageview[] = {
+    {"initWithImage:", imageview_init_image},
+    {"initWithFrame:", label_init},
+    {"initWithCoder:", view_init_coder},
+    {"setImage:", label_set_text},
+    {"image", imageview_image},
+    {"setContentMode:", noop},
+};
+static const ObjcMethod m_uiimageview_class[] = {{"alloc", view_alloc}};
+
+static uint32_t indicator_init(Cpu *c, uint32_t self, uint32_t s, uint32_t style, uint32_t a3) {
+  (void)c; (void)s; (void)style; (void)a3;
+  view_extra(self, true);
+  return self;
+}
+static const ObjcMethod m_uiindicator[] = {
+    {"initWithActivityIndicatorStyle:", indicator_init},
+    {"initWithFrame:", label_init},
+    {"startAnimating", noop}, {"stopAnimating", noop},
+    {"setHidden:", view_set_hidden}, {"setHidesWhenStopped:", noop},
+};
+static const ObjcMethod m_uiindicator_class[] = {{"alloc", view_alloc}};
+
+static uint32_t alert_init(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  return self;
+}
+static const ObjcMethod m_uialert[] = {
+    {"initWithTitle:message:delegate:cancelButtonTitle:otherButtonTitles:", alert_init},
+    {"show", noop}, {"dismissWithClickedButtonIndex:animated:", noop},
+    {"addButtonWithTitle:", noop}, {"setTitle:", noop}, {"setMessage:", noop},
+};
+static const ObjcMethod m_uialert_class[] = {{"alloc", vc_alloc}};
+
+static uint32_t accel_shared(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)cls; (void)s; (void)a2; (void)a3;
+  static gaddr s_accel;
+  if (!s_accel) s_accel = objc_new_object(g_cls_uiaccelerometer, 0);
+  return s_accel;
+}
+static const ObjcMethod m_uiaccelerometer[] = {{"setUpdateInterval:", noop}, {"setDelegate:", noop}};
+static const ObjcMethod m_uiaccelerometer_class[] = {{"sharedAccelerometer", accel_shared}};
+
+/* ------------------------------------------------------------------------- */
+/* NSCoder (nib decoding)                                                     */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t coder_rect(Cpu *c, uint32_t self, uint32_t s, uint32_t key, uint32_t a3) {
+  (void)self; (void)s; (void)key; (void)a3;
+  /* Struct return: the destination buffer is r0 on entry. */
+  HostRect r = screen_rect();
+  gaddr buf = c->r[0];
+  if (buf && gmem_valid(g_guest_mem, buf, 16)) {
+    memcpy(g2h(g_guest_mem, buf), &r, 16);
+  }
+  return buf;
+}
+static uint32_t coder_point(Cpu *c, uint32_t self, uint32_t s, uint32_t key, uint32_t a3) {
+  (void)self; (void)s; (void)key; (void)a3;
+  gaddr buf = c->r[0];
+  HostPoint p = {0, 0};
+  if (buf && gmem_valid(g_guest_mem, buf, 8)) memcpy(g2h(g_guest_mem, buf), &p, 8);
+  return buf;
+}
+static uint32_t coder_no(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 0;
+}
+static uint32_t coder_nil(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return 0;
+}
+static uint32_t coder_float(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return rect_bits(0.0f);
+}
+static const ObjcMethod m_nscoder[] = {
+    {"decodeRectForKey:", coder_rect},
+    {"decodeCGRectForKey:", coder_rect},
+    {"decodePointForKey:", coder_point},
+    {"decodeCGPointForKey:", coder_point},
+    {"decodeObjectForKey:", coder_nil},
+    {"decodeIntegerForKey:", coder_no},
+    {"decodeIntForKey:", coder_no},
+    {"decodeInt32ForKey:", coder_no},
+    {"decodeBoolForKey:", coder_no},
+    {"decodeFloatForKey:", coder_float},
+    {"decodeDoubleForKey:", coder_float},
+    {"containsValueForKey:", coder_no},
+    {"allowsKeyedCoding", ret_true},
+    {"decodeBytesForKey:returnedLength:", coder_nil},
+};
+static const ObjcMethod m_nscoder_class[] = {{"alloc", vc_alloc}};
+
+/* ------------------------------------------------------------------------- */
+/* EAGLContext / CAEAGLLayer                                                  */
+/* ------------------------------------------------------------------------- */
+
+static gaddr g_current_context;
+static uint32_t eagl_init(Cpu *c, uint32_t self, uint32_t s, uint32_t api, uint32_t a3) {
+  (void)c; (void)s; (void)api; (void)a3;
+  ((HostEaglContext *)g2h(g_guest_mem, self))->api = api;
+  return self;
+}
+static uint32_t eagl_set_current(Cpu *c, uint32_t cls, uint32_t s, uint32_t ctx, uint32_t a3) {
+  (void)c; (void)cls; (void)s; (void)a3;
+  g_current_context = ctx;
+  return 1;
+}
+static uint32_t eagl_current(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)cls; (void)s; (void)a2; (void)a3;
+  return g_current_context;
+}
+static uint32_t eagl_renderbuffer_storage(Cpu *c, uint32_t self, uint32_t s, uint32_t target,
+                                          uint32_t drawable) {
+  (void)c; (void)self; (void)s; (void)target; (void)drawable;
+  /* Report the drawable size: the guest asks for the backing width/height. */
+  uint32_t w = (uint32_t)swgl_width(), h = (uint32_t)swgl_height();
+  if (g_guest_mem) {
+    /* glGetRenderbufferParameterivOES is answered by the GLES layer. */
+  }
+  (void)w;
+  (void)h;
+  return 1;
+}
+static uint32_t eagl_present(Cpu *c, uint32_t self, uint32_t s, uint32_t renderbuffer, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)renderbuffer; (void)a3;
+  swgl_present();
+  return 1;
+}
+static const ObjcMethod m_eaglcontext[] = {
+    {"initWithAPI:", eagl_init},
+    {"presentRenderbuffer:", eagl_present},
+    {"renderbufferStorage:fromDrawable:", eagl_renderbuffer_storage},
+    {"setDebugLabel:", noop},
+};
+static const ObjcMethod m_eaglcontext_class[] = {
+    {"setCurrentContext:", eagl_set_current},
+    {"currentContext", eagl_current},
+    {"alloc", vc_alloc},
+};
+static const ObjcMethod m_eagllayer[] = {
+    {"setDrawableProperties:", noop},
+    {"setOpaque:", noop},
+};
+static const ObjcMethod m_eagllayer_class[] = {{"alloc", vc_alloc}};
+
+/* ------------------------------------------------------------------------- */
+/* Generic UIKit stubs (classes the game imports but does not drive)          */
+/* ------------------------------------------------------------------------- */
+
+static const ObjcMethod m_generic_view[] = {
+    {"initWithFrame:", label_init}, {"initWithCoder:", view_init_coder},
+    {"setText:", label_set_text}, {"text", label_text}, {"setImage:", label_set_text},
+    {"setDataSource:", noop}, {"setDelegate:", noop}, {"reloadData", noop},
+    {"setEditing:animated:", noop}, {"deselectRowAtIndexPath:animated:", noop},
+    {"setSeparatorStyle:", noop}, {"setRowHeight:", noop},
+};
+
+/* ------------------------------------------------------------------------- */
+/* UIApplicationMain and run loop                                             */
+/* ------------------------------------------------------------------------- */
+
+static void uikit_install_classes(void);
+
+/* Emulate the main window nib: window + EAGLView + delegate and their outlets. */
+static void load_main_nib(void) {
+  /* UIWindow */
+  g_window = objc_new_object(g_cls_uiwindow, sizeof(HostWindow) - sizeof(HostObj));
+  VIEW(g_window)->frame = screen_rect();
+  ((HostWindow *)g2h(g_guest_mem, g_window))->visible = true;
+  view_extra(g_window, true);
+
+  /* EAGLView: an application class, instantiated from the nib with a coder. */
+  gaddr gl_cls = objc_class_named("EAGLView");
+  if (gl_cls) {
+    g_glview = objc_new_object(gl_cls, 0);
+    if (g_glview) {
+      VIEW(g_glview)->frame = screen_rect();
+      view_extra(g_glview, true);
+    }
+  }
+
+  /* App delegate: application class, also instantiated by the nib. */
+  gaddr del_cls = objc_class_named("ZombieInfectionAppDelegate");
+  g_delegate = del_cls ? objc_new_object(del_cls, 0) : 0;
+
+  /* Outlet connections (the nib's UIRuntimeOutletConnection entries). */
+  if (g_delegate) {
+    gaddr set_window = objc_selector("setWindow:");
+    gaddr set_gl = objc_selector("setGlView:");
+    if (g_window) { uint32_t a[1] = {g_window}; objc_call(g_cpu, g_delegate, set_window, 1, a); }
+    if (g_glview) { uint32_t a[1] = {g_glview}; objc_call(g_cpu, g_delegate, set_gl, 1, a); }
+  }
+  if (g_window && g_glview) {
+    ViewExtra *e = view_extra(g_window, true);
+    if (!e->subviews) {
+      HostArray *a = host_array_new(objc_class_named("NSArray"), 4, true);
+      e->subviews = a ? h2g(g_guest_mem, a) : 0;
+    }
+    if (e->subviews) host_array_add(e->subviews, g_glview);
+    view_extra(g_glview, true)->superview = g_window;
+  }
+  if (g_app && g_delegate) ((HostApplication *)g2h(g_guest_mem, g_app))->delegate = g_delegate;
+  LOGI(TAG, "main nib emulated: window=%08x glView=%08x delegate=%08x", g_window, g_glview, g_delegate);
+}
+
+static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_t principal,
+                                   uint32_t delegate_class) {
+  (void)argc; (void)argv; (void)principal; (void)delegate_class;
+  LOGI(TAG, "UIApplicationMain starting");
+  g_app = objc_new_object(g_cls_uiapplication, sizeof(HostApplication) - sizeof(HostObj));
+  load_main_nib();
+
+  if (g_delegate) {
+    gaddr sel = objc_selector("applicationDidFinishLaunching:");
+    LOGI(TAG, "sending applicationDidFinishLaunching: to delegate");
+    uint32_t args[1] = {g_app};
+    objc_call(c, g_delegate, sel, 1, args);
+  } else {
+    LOGW(TAG, "no application delegate instantiated");
+  }
+
+  /* Run loop: timers drive the game; the platform supplies input and vsync. */
+  uint64_t frames = 0;
+  while (1) {
+    extern int host_timers_fire(void);
+    int fired = host_timers_fire();
+    PlatInput in;
+    plat_poll_input(&in);
+    frames++;
+    if (g_iosrt.cfg.max_frames && frames > (uint64_t)g_iosrt.cfg.max_frames) {
+      LOGI(TAG, "frame budget reached (%llu), stopping", (unsigned long long)frames);
+      break;
+    }
+    if (g_cpu && g_cpu->halted) break;
+    if (fired == 0) plat_sleep_ms(1);
+  }
+  return 0;
+}
+
+static uint32_t uikit_nslog(Cpu *c, uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3) {
+  char buf[1024];
+  host_cstr(fmt, buf, sizeof(buf));
+  LOGI("NSLog", "%s", buf);
+  (void)c; (void)a1; (void)a2; (void)a3;
+  return 0;
+}
+static uint32_t uikit_nsclassfromstring(Cpu *c, uint32_t name, uint32_t a1, uint32_t a2, uint32_t a3) {
+  char buf[256];
+  host_cstr(name, buf, sizeof(buf));
+  (void)c; (void)a1; (void)a2; (void)a3;
+  return objc_class_named(buf);
+}
+static uint32_t uikit_searchpaths(Cpu *c, uint32_t dir, uint32_t domain, uint32_t expand,
+                                  uint32_t a3) {
+  (void)domain; (void)expand; (void)a3;
+  HostArray *a = host_array_new(objc_class_named("NSArray"), 4, false);
+  gaddr arr = h2g(g_guest_mem, a);
+  char buf[1024];
+  snprintf(buf, sizeof(buf), "%sDocuments", plat_data_root());
+  host_array_add(arr, host_nsstring(buf));
+  (void)c; (void)dir;
+  return arr;
+}
+
+static void uikit_install_classes(void) {
+  g_cls_uiview = objc_register_class("UIView", "NSObject", 0x24, m_uiview,
+                                     (int)(sizeof(m_uiview) / sizeof(m_uiview[0])));
+  g_cls_uiwindow = objc_register_class("UIWindow", "UIView", sizeof(HostWindow), m_uiwindow,
+                                       (int)(sizeof(m_uiwindow) / sizeof(m_uiwindow[0])));
+  objc_register_class_methods("UIWindow", m_uiwindow_class, 2);
+  g_cls_uiapplication = objc_register_class("UIApplication", "NSObject", sizeof(HostApplication),
+                                            m_uiapplication,
+                                            (int)(sizeof(m_uiapplication) / sizeof(m_uiapplication[0])));
+  objc_register_class_methods("UIApplication", m_uiapplication_class, 1);
+  g_cls_uiviewcontroller = objc_register_class("UIViewController", "NSObject", 0x10,
+                                               m_uiviewcontroller,
+                                               (int)(sizeof(m_uiviewcontroller) / sizeof(m_uiviewcontroller[0])));
+  objc_register_class_methods("UIViewController", m_uiviewcontroller_class, 1);
+  g_cls_uiscreen = objc_register_class("UIScreen", "NSObject", 8, m_uiscreen,
+                                       (int)(sizeof(m_uiscreen) / sizeof(m_uiscreen[0])));
+  objc_register_class_methods("UIScreen", m_uiscreen_class, 1);
+  g_cls_uidevice = objc_register_class("UIDevice", "NSObject", 8, m_uidevice,
+                                       (int)(sizeof(m_uidevice) / sizeof(m_uidevice[0])));
+  objc_register_class_methods("UIDevice", m_uidevice_class, 1);
+  g_cls_uicolor = objc_register_class("UIColor", "NSObject", sizeof(HostColor), NULL, 0);
+  objc_register_class_methods("UIColor", m_uicolor_class,
+                              (int)(sizeof(m_uicolor_class) / sizeof(m_uicolor_class[0])));
+  g_cls_uifont = objc_register_class("UIFont", "NSObject", sizeof(HostFont), m_uifont,
+                                     (int)(sizeof(m_uifont) / sizeof(m_uifont[0])));
+  objc_register_class_methods("UIFont", m_uifont_class,
+                              (int)(sizeof(m_uifont_class) / sizeof(m_uifont_class[0])));
+  g_cls_uiimage = objc_register_class("UIImage", "NSObject", sizeof(HostImage), m_uiimage,
+                                      (int)(sizeof(m_uiimage) / sizeof(m_uiimage[0])));
+  objc_register_class_methods("UIImage", m_uiimage_class,
+                              (int)(sizeof(m_uiimage_class) / sizeof(m_uiimage_class[0])));
+  g_cls_uilabel = objc_register_class("UILabel", "UIView", 0x40, m_uilabel,
+                                      (int)(sizeof(m_uilabel) / sizeof(m_uilabel[0])));
+  objc_register_class_methods("UILabel", m_uilabel_class, 1);
+  g_cls_uibutton = objc_register_class("UIButton", "UIView", 0x40, m_uibutton,
+                                       (int)(sizeof(m_uibutton) / sizeof(m_uibutton[0])));
+  objc_register_class_methods("UIButton", m_uibutton_class, 1);
+  g_cls_uiimageview = objc_register_class("UIImageView", "UIView", 0x30, m_uiimageview,
+                                          (int)(sizeof(m_uiimageview) / sizeof(m_uiimageview[0])));
+  objc_register_class_methods("UIImageView", m_uiimageview_class, 1);
+  g_cls_uiactivityindicator = objc_register_class("UIActivityIndicatorView", "UIView", 0x30,
+                                                  m_uiindicator,
+                                                  (int)(sizeof(m_uiindicator) / sizeof(m_uiindicator[0])));
+  objc_register_class_methods("UIActivityIndicatorView", m_uiindicator_class, 1);
+  g_cls_uialertview = objc_register_class("UIAlertView", "NSObject", 0x20, m_uialert,
+                                          (int)(sizeof(m_uialert) / sizeof(m_uialert[0])));
+  objc_register_class_methods("UIAlertView", m_uialert_class, 1);
+  g_cls_uiaccelerometer = objc_register_class("UIAccelerometer", "NSObject", 8, m_uiaccelerometer,
+                                              (int)(sizeof(m_uiaccelerometer) / sizeof(m_uiaccelerometer[0])));
+  objc_register_class_methods("UIAccelerometer", m_uiaccelerometer_class, 1);
+  g_cls_nscoder = objc_register_class("NSCoder", "NSObject", 8, m_nscoder,
+                                      (int)(sizeof(m_nscoder) / sizeof(m_nscoder[0])));
+  objc_register_class_methods("NSCoder", m_nscoder_class, 1);
+  g_cls_eaglcontext = objc_register_class("EAGLContext", "NSObject", sizeof(HostEaglContext),
+                                          m_eaglcontext,
+                                          (int)(sizeof(m_eaglcontext) / sizeof(m_eaglcontext[0])));
+  objc_register_class_methods("EAGLContext", m_eaglcontext_class, 3);
+  g_cls_eagllayer = objc_register_class("CAEAGLLayer", "NSObject", sizeof(HostEaglLayer), m_eagllayer,
+                                        (int)(sizeof(m_eagllayer) / sizeof(m_eagllayer[0])));
+  objc_register_class_methods("CAEAGLLayer", m_eagllayer_class, 1);
+
+  /* Simple UIKit classes that only need to exist and behave like views. */
+  static const char *generic_views[] = {
+      "UIScrollView", "UITableView", "UITableViewCell", "UITextField", "UITextView",
+      "UIWebView", "UINavigationController", "UITabBarController", "UIPopoverController",
+      "UIImagePickerController", "UIViewController", "substView", "UIButton",
+  };
+  for (size_t i = 0; i < sizeof(generic_views) / sizeof(generic_views[0]); i++) {
+    if (strcmp(generic_views[i], "UIViewController") == 0) continue;
+    objc_register_class(generic_views[i], "UIView", 0x40, m_generic_view,
+                        (int)(sizeof(m_generic_view) / sizeof(m_generic_view[0])));
+  }
+  /* UIViewController subclasses used by the game. */
+  objc_register_class("UINavigationController", "UIViewController", 0x20, m_uiviewcontroller,
+                      (int)(sizeof(m_uiviewcontroller) / sizeof(m_uiviewcontroller[0])));
+  objc_register_class("UITabBarController", "UIViewController", 0x20, m_uiviewcontroller,
+                      (int)(sizeof(m_uiviewcontroller) / sizeof(m_uiviewcontroller[0])));
+  objc_register_class("UIImagePickerController", "UIViewController", 0x20, m_uiviewcontroller,
+                      (int)(sizeof(m_uiviewcontroller) / sizeof(m_uiviewcontroller[0])));
+
+  hle_register("UIApplicationMain", uiapplication_main);
+  hle_register("NSLog", uikit_nslog);
+  hle_register("NSClassFromString", uikit_nsclassfromstring);
+  hle_register("NSSearchPathForDirectoriesInDomains", uikit_searchpaths);
+  hle_register_data("kCFRunLoopDefaultMode", host_nsstring("kCFRunLoopDefaultMode"));
+  hle_register_data("kEAGLColorFormatRGBA8", host_nsstring("kEAGLColorFormatRGBA8"));
+  hle_register_data("kEAGLDrawablePropertyColorFormat", host_nsstring("kEAGLDrawablePropertyColorFormat"));
+  hle_register_data("kEAGLDrawablePropertyRetainedBacking",
+                    host_nsstring("kEAGLDrawablePropertyRetainedBacking"));
+  LOGI(TAG, "UIKit classes registered");
+}
+
+void iosrt_register_uikit(void) { uikit_install_classes(); }
+

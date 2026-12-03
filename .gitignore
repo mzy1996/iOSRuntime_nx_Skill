@@ -1,0 +1,45 @@
+# Build outputs
+build/
+build_host/
+build_host2/
+build_host_dev/
+build_nx/
+*.o
+*.obj
+*.a
+*.elf
+*.nro
+*.nacp
+*.exe
+
+# Game data (never committed)
+*.ipa
+work/
+game/zombieinfection/app/
+game/zombieinfection/data/
+**/Payload/
+**/*.app/
+*.pack
+*.pak
+*.m4v
+*.mov
+
+# Host run output
+hostdata/
+frames/
+*.ppm
+*.png
+*.wav
+*.log
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Editor / OS
+.vs/
+.vscode/
+*.user
+Thumbs.db
+.DS_Store

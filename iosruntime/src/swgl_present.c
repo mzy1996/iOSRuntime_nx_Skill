@@ -1,0 +1,668 @@
+/**
+ * @file swgl_present.c
+ * @brief Default framebuffer, OES framebuffer/renderbuffer objects and present.
+ *
+ * The renderer supports two ways of reaching the screen, matching how an EAGL
+ * application is likely to be emulated:
+ *
+ *   - It draws to framebuffer 0, whose colour buffer is the "default" buffer
+ *     returned by swgl_color_buffer().
+ *   - It creates a colour renderbuffer for the CAEAGLLayer drawable
+ *     (renderbufferStorage:fromDrawable:) and attaches it to an FBO. In that
+ *     case the FBO's colour renderbuffer is presented.
+ *
+ * swgl_present() therefore presents the drawable-like target: framebuffer 0, or
+ * the currently bound FBO when its colour attachment is a renderbuffer (render
+ * to texture targets are textures, never the drawable).
+ */
+#include "iosrt/swgl_internal.h"
+#include "iosrt/platform.h"
+
+#include <stdlib.h>
+
+#define TAG "swgl"
+
+static SwglFbo g_fbos[SWGL_MAX_FRAMEBUFFERS];
+static SwglRbo g_rbos[SWGL_MAX_RENDERBUFFERS];
+static GLuint next_fbo_id = 1;
+static GLuint next_rbo_id = 1;
+
+/* ------------------------------------------------------------- object table */
+SwglFbo *swgl_fbo_get(GLuint id) {
+  if (!id) return NULL;
+  for (int i = 0; i < SWGL_MAX_FRAMEBUFFERS; i++)
+    if (g_fbos[i].used && g_fbos[i].id == id) return &g_fbos[i];
+  return NULL;
+}
+
+SwglRbo *swgl_rbo_get(GLuint id) {
+  if (!id) return NULL;
+  for (int i = 0; i < SWGL_MAX_RENDERBUFFERS; i++)
+    if (g_rbos[i].used && g_rbos[i].id == id) return &g_rbos[i];
+  return NULL;
+}
+
+static SwglFbo *fbo_new(void) {
+  for (int i = 0; i < SWGL_MAX_FRAMEBUFFERS; i++) {
+    if (!g_fbos[i].used) {
+      memset(&g_fbos[i], 0, sizeof(g_fbos[i]));
+      g_fbos[i].used = true;
+      g_fbos[i].id = next_fbo_id++;
+      if (next_fbo_id == 0) next_fbo_id = 1;
+      return &g_fbos[i];
+    }
+  }
+  return NULL;
+}
+
+static SwglRbo *rbo_new(void) {
+  for (int i = 0; i < SWGL_MAX_RENDERBUFFERS; i++) {
+    if (!g_rbos[i].used) {
+      memset(&g_rbos[i], 0, sizeof(g_rbos[i]));
+      g_rbos[i].used = true;
+      g_rbos[i].id = next_rbo_id++;
+      if (next_rbo_id == 0) next_rbo_id = 1;
+      return &g_rbos[i];
+    }
+  }
+  return NULL;
+}
+
+void swgl_fbo_texture_deleted(GLuint id) {
+  bool touched = false;
+  for (int i = 0; i < SWGL_MAX_FRAMEBUFFERS; i++) {
+    SwglFbo *fb = &g_fbos[i];
+    if (!fb->used) continue;
+    if (fb->color.type == 1 && fb->color.name == id) {
+      fb->color.type = 0;
+      fb->color.name = 0;
+      touched = true;
+    }
+    if (fb->depth.type == 1 && fb->depth.name == id) {
+      fb->depth.type = 0;
+      fb->depth.name = 0;
+      touched = true;
+    }
+    if (fb->stencil.type == 1 && fb->stencil.name == id) {
+      fb->stencil.type = 0;
+      fb->stencil.name = 0;
+      touched = true;
+    }
+  }
+  if (touched && g_gl.cur_fbo) swgl_target_refresh();
+}
+
+void swgl_fbo_renderbuffer_deleted(GLuint id) {
+  bool touched = false;
+  for (int i = 0; i < SWGL_MAX_FRAMEBUFFERS; i++) {
+    SwglFbo *fb = &g_fbos[i];
+    if (!fb->used) continue;
+    if (fb->color.type == 2 && fb->color.name == id) {
+      fb->color.type = 0;
+      fb->color.name = 0;
+      touched = true;
+    }
+    if (fb->depth.type == 2 && fb->depth.name == id) {
+      fb->depth.type = 0;
+      fb->depth.name = 0;
+      touched = true;
+    }
+    if (fb->stencil.type == 2 && fb->stencil.name == id) {
+      fb->stencil.type = 0;
+      fb->stencil.name = 0;
+      touched = true;
+    }
+  }
+  if (touched && g_gl.cur_fbo) swgl_target_refresh();
+}
+
+bool swgl_fbo_uses_texture(GLuint fbo_id, GLuint tex_id) {
+  SwglFbo *fb = swgl_fbo_get(fbo_id);
+  if (!fb) return false;
+  return (fb->color.type == 1 && fb->color.name == tex_id) ||
+         (fb->depth.type == 1 && fb->depth.name == tex_id) ||
+         (fb->stencil.type == 1 && fb->stencil.name == tex_id);
+}
+
+/* --------------------------------------------------------------- targets */
+static void free_owned(SwglFbo *fb) {
+  free(fb->owned_depth);
+  free(fb->owned_stencil);
+  fb->owned_depth = NULL;
+  fb->owned_stencil = NULL;
+  fb->owned_w = fb->owned_h = 0;
+}
+
+static bool ensure_owned(SwglFbo *fb, int w, int h) {
+  if (w <= 0 || h <= 0) return false;
+  if (fb->owned_depth && fb->owned_w == w && fb->owned_h == h) return true;
+  free_owned(fb);
+  size_t n = (size_t)w * (size_t)h;
+  fb->owned_depth = (float *)malloc(n * sizeof(float));
+  fb->owned_stencil = (uint8_t *)calloc(n, 1);
+  if (!fb->owned_depth || !fb->owned_stencil) {
+    free_owned(fb);
+    return false;
+  }
+  for (size_t i = 0; i < n; i++) fb->owned_depth[i] = 1.0f;
+  fb->owned_w = w;
+  fb->owned_h = h;
+  return true;
+}
+
+static void target_default(void) {
+  g_gl.target.color = g_gl.default_color;
+  g_gl.target.depth = g_gl.default_depth;
+  g_gl.target.stencil = g_gl.default_stencil;
+  g_gl.target.w = g_gl.width;
+  g_gl.target.h = g_gl.height;
+}
+
+void swgl_target_refresh(void) {
+  if (g_gl.cur_fbo == 0) {
+    target_default();
+    return;
+  }
+  SwglFbo *fb = swgl_fbo_get(g_gl.cur_fbo);
+  if (!fb) {
+    target_default();
+    return;
+  }
+
+  uint32_t *color = NULL;
+  float *depth = NULL;
+  uint8_t *stencil = NULL;
+  int w = 0, h = 0;
+
+  if (fb->color.type == 1) {
+    SwglTexture *t = swgl_tex_get(fb->color.name);
+    if (t) {
+      int lv = fb->color.level;
+      if (lv >= 0 && lv < SWGL_MAX_MIP_LEVELS && t->level[lv].pixels) {
+        color = t->level[lv].pixels;
+        w = t->level[lv].w;
+        h = t->level[lv].h;
+        /* The rasteriser stores scanlines top-down (so the drawable can be
+         * presented directly). A texture sampled with v=0 must read the
+         * framebuffer's bottom row, so remember to flip V when sampling. */
+        t->flip_v = true;
+      }
+    }
+  } else if (fb->color.type == 2) {
+    SwglRbo *rb = swgl_rbo_get(fb->color.name);
+    if (rb && rb->color) {
+      color = rb->color;
+      w = rb->w;
+      h = rb->h;
+    }
+  }
+
+  if (!color || w <= 0 || h <= 0) {
+    /* Incomplete draw framebuffer: fall back to the drawable. */
+    target_default();
+    return;
+  }
+
+  if (fb->depth.type == 2) {
+    SwglRbo *rb = swgl_rbo_get(fb->depth.name);
+    if (rb && rb->depth) depth = rb->depth;
+  }
+  if (!depth) {
+    if (ensure_owned(fb, w, h)) depth = fb->owned_depth;
+  }
+
+  if (fb->stencil.type == 2) {
+    SwglRbo *rb = swgl_rbo_get(fb->stencil.name);
+    if (rb && rb->stencil) stencil = rb->stencil;
+  }
+  if (!stencil && fb->owned_stencil) stencil = fb->owned_stencil;
+  if (!stencil) {
+    /* A depth renderbuffer may also own stencil data (packed formats). */
+    if (fb->depth.type == 2) {
+      SwglRbo *rb = swgl_rbo_get(fb->depth.name);
+      if (rb && rb->stencil) stencil = rb->stencil;
+    }
+  }
+
+  g_gl.target.color = color;
+  g_gl.target.depth = depth;
+  g_gl.target.stencil = stencil;
+  g_gl.target.w = w;
+  g_gl.target.h = h;
+}
+
+SwglTarget *swgl_target(void) {
+  if (!g_gl.target.color) swgl_target_refresh();
+  return &g_gl.target;
+}
+
+/* ------------------------------------------------------------ FBO entry points */
+void swgl_gl_gen_framebuffers(GLsizei n, gaddr out) {
+  GuestMem *m = swgl_mem();
+  if (n < 0) { swgl_set_error(GL_INVALID_VALUE); return; }
+  if (n == 0) return;
+  if (!gmem_valid(m, out, (size_t)n * 4)) { swgl_set_error(GL_INVALID_VALUE); return; }
+  for (GLsizei i = 0; i < n; i++) {
+    SwglFbo *fb = fbo_new();
+    uint32_t id = fb ? fb->id : 0;
+    memcpy(m->arena + out + (gaddr)i * 4, &id, 4);
+  }
+}
+
+void swgl_gl_delete_framebuffers(GLsizei n, gaddr names) {
+  GuestMem *m = swgl_mem();
+  if (n < 0) { swgl_set_error(GL_INVALID_VALUE); return; }
+  if (n == 0) return;
+  if (!gmem_valid(m, names, (size_t)n * 4)) { swgl_set_error(GL_INVALID_VALUE); return; }
+  for (GLsizei i = 0; i < n; i++) {
+    GLuint id;
+    memcpy(&id, m->arena + names + (gaddr)i * 4, 4);
+    SwglFbo *fb = swgl_fbo_get(id);
+    if (!fb) continue;
+    free_owned(fb);
+    memcpy(&id, &fb->id, 4);
+    memset(fb, 0, sizeof(*fb));
+    if (g_gl.cur_fbo == id) {
+      g_gl.cur_fbo = 0;
+      swgl_target_refresh();
+    }
+  }
+}
+
+void swgl_gl_bind_framebuffer(GLenum target, GLuint id) {
+  if (target != GL_FRAMEBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return; }
+  if (id != 0 && !swgl_fbo_get(id)) { swgl_set_error(GL_INVALID_OPERATION); return; }
+  if (g_gl.cur_fbo != id) {
+    g_gl.cur_fbo = id;
+    g_gl.stats.fbo_switches++;
+  }
+  swgl_target_refresh();
+}
+
+static SwglAttachment *attachment_slot(SwglFbo *fb, GLenum attachment) {
+  switch (attachment) {
+    case GL_COLOR_ATTACHMENT0_OES: return &fb->color;
+    case GL_DEPTH_ATTACHMENT_OES: return &fb->depth;
+    case GL_STENCIL_ATTACHMENT_OES: return &fb->stencil;
+    default: return NULL;
+  }
+}
+
+void swgl_gl_framebuffer_texture_2d(GLenum target, GLenum attachment,
+                                    GLenum textarget, GLuint texture, GLint level) {
+  if (target != GL_FRAMEBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return; }
+  SwglFbo *fb = swgl_fbo_get(g_gl.cur_fbo);
+  if (!fb) { swgl_set_error(GL_INVALID_OPERATION); return; }
+  SwglAttachment *a = attachment_slot(fb, attachment);
+  if (!a) { swgl_set_error(GL_INVALID_ENUM); return; }
+  if (textarget != GL_TEXTURE_2D) { swgl_set_error(GL_INVALID_ENUM); return; }
+  if (texture != 0) {
+    if (!swgl_tex_get(texture)) { swgl_set_error(GL_INVALID_OPERATION); return; }
+    if (level < 0 || level >= SWGL_MAX_MIP_LEVELS) {
+      swgl_set_error(GL_INVALID_VALUE);
+      return;
+    }
+  }
+  a->type = texture ? 1 : 0;
+  a->name = texture;
+  a->level = level;
+  swgl_target_refresh();
+}
+
+void swgl_gl_framebuffer_renderbuffer(GLenum target, GLenum attachment,
+                                      GLenum rbtarget, GLuint rb) {
+  if (target != GL_FRAMEBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return; }
+  SwglFbo *fb = swgl_fbo_get(g_gl.cur_fbo);
+  if (!fb) { swgl_set_error(GL_INVALID_OPERATION); return; }
+  SwglAttachment *a = attachment_slot(fb, attachment);
+  if (!a) { swgl_set_error(GL_INVALID_ENUM); return; }
+  if (rbtarget != GL_RENDERBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return; }
+  if (rb != 0 && !swgl_rbo_get(rb)) { swgl_set_error(GL_INVALID_OPERATION); return; }
+  a->type = rb ? 2 : 0;
+  a->name = rb;
+  a->level = 0;
+  swgl_target_refresh();
+}
+
+GLenum swgl_gl_check_framebuffer_status(GLenum target) {
+  if (target != GL_FRAMEBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return 0; }
+  if (g_gl.cur_fbo == 0) return GL_FRAMEBUFFER_COMPLETE_OES;
+  SwglFbo *fb = swgl_fbo_get(g_gl.cur_fbo);
+  if (!fb) return GL_FRAMEBUFFER_UNSUPPORTED_OES;
+  if (fb->color.type == 0) return GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT_OES;
+
+  int cw = 0, ch = 0;
+  if (fb->color.type == 1) {
+    SwglTexture *t = swgl_tex_get(fb->color.name);
+    if (!t || fb->color.level < 0 || fb->color.level >= SWGL_MAX_MIP_LEVELS)
+      return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT_OES;
+    if (!t->level[fb->color.level].pixels) return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT_OES;
+    cw = t->level[fb->color.level].w;
+    ch = t->level[fb->color.level].h;
+  } else {
+    SwglRbo *rb = swgl_rbo_get(fb->color.name);
+    if (!rb || !rb->color) return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT_OES;
+    cw = rb->w;
+    ch = rb->h;
+  }
+  if (cw <= 0 || ch <= 0) return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT_OES;
+
+  if (fb->depth.type == 1) {
+    SwglTexture *t = swgl_tex_get(fb->depth.name);
+    if (!t || fb->depth.level < 0 || fb->depth.level >= SWGL_MAX_MIP_LEVELS)
+      return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT_OES;
+    if (!t->level[fb->depth.level].pixels) return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT_OES;
+  } else if (fb->depth.type == 2) {
+    SwglRbo *rb = swgl_rbo_get(fb->depth.name);
+    if (!rb) return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT_OES;
+    if (rb->w != cw || rb->h != ch) return GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS_OES;
+  }
+  if (fb->stencil.type == 2) {
+    SwglRbo *rb = swgl_rbo_get(fb->stencil.name);
+    if (!rb) return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT_OES;
+    if (rb->w != cw || rb->h != ch) return GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS_OES;
+  }
+  return GL_FRAMEBUFFER_COMPLETE_OES;
+}
+
+void swgl_gl_get_framebuffer_attachment_parameteriv(GLenum target, GLenum attachment,
+                                                    GLenum pname, gaddr out) {
+  if (target != GL_FRAMEBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return; }
+  SwglFbo *fb = swgl_fbo_get(g_gl.cur_fbo);
+  GLint v = 0;
+  GLenum objtype = 0;
+  if (fb) {
+    SwglAttachment *a = attachment_slot(fb, attachment);
+    if (a) {
+      switch (pname) {
+        case GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_OES:
+          objtype = (a->type == 1) ? GL_TEXTURE : (a->type == 2 ? GL_RENDERBUFFER_OES : 0);
+          v = (GLint)objtype;
+          break;
+        case GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_OES:
+          v = (GLint)a->name;
+          break;
+        case GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_OES:
+          v = a->level;
+          break;
+        case GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE_OES:
+          v = 0;
+          break;
+        default: swgl_set_error(GL_INVALID_ENUM); return;
+      }
+    }
+  }
+  GuestMem *m = swgl_mem();
+  if (!gmem_valid(m, out, 4)) { swgl_set_error(GL_INVALID_VALUE); return; }
+  memcpy(m->arena + out, &v, 4);
+}
+
+/* ----------------------------------------------------- renderbuffer objects */
+void swgl_gl_gen_renderbuffers(GLsizei n, gaddr out) {
+  GuestMem *m = swgl_mem();
+  if (n < 0) { swgl_set_error(GL_INVALID_VALUE); return; }
+  if (n == 0) return;
+  if (!gmem_valid(m, out, (size_t)n * 4)) { swgl_set_error(GL_INVALID_VALUE); return; }
+  for (GLsizei i = 0; i < n; i++) {
+    SwglRbo *rb = rbo_new();
+    uint32_t id = rb ? rb->id : 0;
+    memcpy(m->arena + out + (gaddr)i * 4, &id, 4);
+  }
+}
+
+void swgl_gl_delete_renderbuffers(GLsizei n, gaddr names) {
+  GuestMem *m = swgl_mem();
+  if (n < 0) { swgl_set_error(GL_INVALID_VALUE); return; }
+  if (n == 0) return;
+  if (!gmem_valid(m, names, (size_t)n * 4)) { swgl_set_error(GL_INVALID_VALUE); return; }
+  for (GLsizei i = 0; i < n; i++) {
+    GLuint id;
+    memcpy(&id, m->arena + names + (gaddr)i * 4, 4);
+    SwglRbo *rb = swgl_rbo_get(id);
+    if (!rb) continue;
+    free(rb->color);
+    free(rb->depth);
+    free(rb->stencil);
+    memset(rb, 0, sizeof(*rb));
+    if (g_gl.cur_rbo == id) g_gl.cur_rbo = 0;
+    swgl_fbo_renderbuffer_deleted(id);
+  }
+  if (g_gl.cur_fbo) swgl_target_refresh();
+}
+
+void swgl_gl_bind_renderbuffer(GLenum target, GLuint id) {
+  if (target != GL_RENDERBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return; }
+  if (id != 0 && !swgl_rbo_get(id)) { swgl_set_error(GL_INVALID_OPERATION); return; }
+  g_gl.cur_rbo = id;
+}
+
+static bool format_is_depth(GLenum f) {
+  return f == GL_DEPTH_COMPONENT16_OES || f == GL_DEPTH_COMPONENT24_OES ||
+         f == GL_DEPTH_COMPONENT32_OES || f == GL_DEPTH_COMPONENT;
+}
+static bool format_is_stencil(GLenum f) {
+  return f == GL_STENCIL_INDEX8_OES || f == GL_STENCIL_INDEX;
+}
+static bool format_is_packed_depth_stencil(GLenum f) {
+  return f == GL_DEPTH24_STENCIL8_OES;
+}
+
+void swgl_gl_renderbuffer_storage(GLenum target, GLenum internalformat,
+                                  GLsizei width, GLsizei height) {
+  if (target != GL_RENDERBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return; }
+  SwglRbo *rb = swgl_rbo_get(g_gl.cur_rbo);
+  if (!rb) { swgl_set_error(GL_INVALID_OPERATION); return; }
+  if (width <= 0 || height <= 0 || width > SWGL_MAX_TEXTURE_SIZE ||
+      height > SWGL_MAX_TEXTURE_SIZE) {
+    swgl_set_error(GL_INVALID_VALUE);
+    return;
+  }
+  free(rb->color);
+  free(rb->depth);
+  free(rb->stencil);
+  rb->color = NULL;
+  rb->depth = NULL;
+  rb->stencil = NULL;
+  rb->w = width;
+  rb->h = height;
+  rb->format = internalformat;
+  size_t n = (size_t)width * (size_t)height;
+  bool ok = true;
+  if (format_is_packed_depth_stencil(internalformat)) {
+    rb->depth = (float *)malloc(n * sizeof(float));
+    rb->stencil = (uint8_t *)calloc(n, 1);
+    ok = rb->depth && rb->stencil;
+    if (ok) for (size_t i = 0; i < n; i++) rb->depth[i] = 1.0f;
+  } else if (format_is_depth(internalformat)) {
+    rb->depth = (float *)malloc(n * sizeof(float));
+    ok = rb->depth != NULL;
+    if (ok) for (size_t i = 0; i < n; i++) rb->depth[i] = 1.0f;
+  } else if (format_is_stencil(internalformat)) {
+    rb->stencil = (uint8_t *)calloc(n, 1);
+    ok = rb->stencil != NULL;
+  } else {
+    /* Every colour format (RGBA4, RGB5_A1, RGB565, RGBA8, ...) is stored
+     * expanded to RGBA8888 so it can be sampled and blitted directly. */
+    rb->color = (uint32_t *)calloc(n, sizeof(uint32_t));
+    ok = rb->color != NULL;
+  }
+  if (!ok) {
+    swgl_set_error(GL_OUT_OF_MEMORY);
+    return;
+  }
+  if (g_gl.cur_fbo) swgl_target_refresh();
+}
+
+void swgl_gl_get_renderbuffer_parameteriv(GLenum target, GLenum pname, gaddr out) {
+  if (target != GL_RENDERBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return; }
+  SwglRbo *rb = swgl_rbo_get(g_gl.cur_rbo);
+  GLint v[4] = {0, 0, 0, 0};
+  int n = 1;
+  if (rb) {
+    switch (pname) {
+      case GL_RENDERBUFFER_WIDTH_OES: v[0] = rb->w; break;
+      case GL_RENDERBUFFER_HEIGHT_OES: v[0] = rb->h; break;
+      case GL_RENDERBUFFER_INTERNAL_FORMAT_OES: v[0] = (GLint)rb->format; break;
+      case GL_RENDERBUFFER_RED_SIZE_OES:
+      case GL_RENDERBUFFER_GREEN_SIZE_OES:
+      case GL_RENDERBUFFER_BLUE_SIZE_OES:
+        v[0] = rb->color ? 8 : 0;
+        break;
+      case GL_RENDERBUFFER_ALPHA_SIZE_OES: v[0] = rb->color ? 8 : 0; break;
+      case GL_RENDERBUFFER_DEPTH_SIZE_OES: v[0] = rb->depth ? 24 : 0; break;
+      case GL_RENDERBUFFER_STENCIL_SIZE_OES: v[0] = rb->stencil ? 8 : 0; break;
+      default: swgl_set_error(GL_INVALID_ENUM); return;
+    }
+  }
+  GuestMem *m = swgl_mem();
+  if (!gmem_valid(m, out, (size_t)n * 4)) { swgl_set_error(GL_INVALID_VALUE); return; }
+  memcpy(m->arena + out, v, (size_t)n * 4);
+}
+
+/* ---------------------------------------------------------------- readpixels */
+void swgl_gl_read_pixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
+                         GLenum type, gaddr pixels) {
+  if (w < 0 || h < 0) { swgl_set_error(GL_INVALID_VALUE); return; }
+  if (w == 0 || h == 0) return;
+  if (!pixels) { swgl_set_error(GL_INVALID_VALUE); return; }
+  if (type != GL_UNSIGNED_BYTE || (format != GL_RGBA && format != GL_RGB)) {
+    swgl_set_error(GL_INVALID_ENUM);
+    return;
+  }
+  SwglTarget *t = swgl_target();
+  if (!t || !t->color) { swgl_set_error(GL_INVALID_OPERATION); return; }
+  int comps = (format == GL_RGBA) ? 4 : 3;
+  int row_bytes = w * comps;
+  int stride = (row_bytes + g_gl.pack_alignment - 1) & ~(g_gl.pack_alignment - 1);
+  GuestMem *m = swgl_mem();
+  if (!gmem_valid(m, pixels, (size_t)stride * (size_t)(h - 1) + (size_t)row_bytes)) {
+    swgl_set_error(GL_INVALID_VALUE);
+    return;
+  }
+  uint8_t *dst = m->arena + pixels;
+  for (int row = 0; row < h; row++) {
+    int sy = t->h - (y + row) - 1;
+    uint8_t *outrow = dst + (size_t)row * stride;
+    for (int col = 0; col < w; col++) {
+      int sx = x + col;
+      uint32_t px = 0;
+      if (sx >= 0 && sx < t->w && sy >= 0 && sy < t->h)
+        px = t->color[(size_t)sy * t->w + sx];
+      outrow[col * comps + 0] = (uint8_t)(px & 0xFF);
+      outrow[col * comps + 1] = (uint8_t)((px >> 8) & 0xFF);
+      outrow[col * comps + 2] = (uint8_t)((px >> 16) & 0xFF);
+      if (comps == 4) outrow[col * comps + 3] = (uint8_t)((px >> 24) & 0xFF);
+    }
+  }
+}
+
+/* -------------------------------------------------------------- lifecycle */
+bool swgl_init(int width, int height) {
+  if (g_gl.inited) swgl_shutdown();
+  if (width <= 0) width = 480;
+  if (height <= 0) height = 320;
+  if (width > SWGL_MAX_TEXTURE_SIZE) width = SWGL_MAX_TEXTURE_SIZE;
+  if (height > SWGL_MAX_TEXTURE_SIZE) height = SWGL_MAX_TEXTURE_SIZE;
+
+  swgl_state_defaults();
+  memset(g_fbos, 0, sizeof(g_fbos));
+  memset(g_rbos, 0, sizeof(g_rbos));
+  next_fbo_id = 1;
+  next_rbo_id = 1;
+
+  g_gl.width = width;
+  g_gl.height = height;
+
+  size_t n = (size_t)width * (size_t)height;
+  g_gl.default_color = (uint32_t *)calloc(n, sizeof(uint32_t));
+  g_gl.default_depth = (float *)malloc(n * sizeof(float));
+  g_gl.default_stencil = (uint8_t *)calloc(n, 1);
+  if (!g_gl.default_color || !g_gl.default_depth || !g_gl.default_stencil) {
+    free(g_gl.default_color);
+    free(g_gl.default_depth);
+    free(g_gl.default_stencil);
+    g_gl.default_color = NULL;
+    g_gl.default_depth = NULL;
+    g_gl.default_stencil = NULL;
+    return false;
+  }
+  for (size_t i = 0; i < n; i++) g_gl.default_depth[i] = 1.0f;
+
+  g_gl.viewport[0] = 0;
+  g_gl.viewport[1] = 0;
+  g_gl.viewport[2] = width;
+  g_gl.viewport[3] = height;
+  g_gl.scissor[0] = 0;
+  g_gl.scissor[1] = 0;
+  g_gl.scissor[2] = width;
+  g_gl.scissor[3] = height;
+
+  swgl_tex_init();
+  g_gl.cur_fbo = 0;
+  g_gl.cur_rbo = 0;
+  swgl_target_refresh();
+
+  g_gl.inited = true;
+  g_gl.frame_start_us = plat_time_us();
+  g_gl.stats.last_frame_ms = 0.0;
+  return true;
+}
+
+void swgl_shutdown(void) {
+  if (!g_gl.inited) return;
+  swgl_tex_shutdown();
+  for (int i = 0; i < SWGL_MAX_FRAMEBUFFERS; i++) {
+    if (g_fbos[i].used) {
+      free(g_fbos[i].owned_depth);
+      free(g_fbos[i].owned_stencil);
+    }
+  }
+  memset(g_fbos, 0, sizeof(g_fbos));
+  for (int i = 0; i < SWGL_MAX_RENDERBUFFERS; i++) {
+    if (g_rbos[i].used) {
+      free(g_rbos[i].color);
+      free(g_rbos[i].depth);
+      free(g_rbos[i].stencil);
+    }
+  }
+  memset(g_rbos, 0, sizeof(g_rbos));
+  free(g_gl.default_color);
+  free(g_gl.default_depth);
+  free(g_gl.default_stencil);
+  memset(&g_gl, 0, sizeof(g_gl));
+}
+
+/* ---------------------------------------------------------------- present */
+bool swgl_present(void) {
+  if (!g_gl.inited) return false;
+
+  uint64_t now = plat_time_us();
+  double ms = (double)(now - g_gl.frame_start_us) / 1000.0;
+  g_gl.frame_start_us = now;
+  g_gl.stats.last_frame_ms = ms;
+
+  const uint32_t *pixels = g_gl.default_color;
+  int w = g_gl.width, h = g_gl.height;
+
+  if (g_gl.cur_fbo != 0) {
+    SwglFbo *fb = swgl_fbo_get(g_gl.cur_fbo);
+    if (fb && fb->color.type == 2 && g_gl.target.color) {
+      pixels = g_gl.target.color;
+      w = g_gl.target.w;
+      h = g_gl.target.h;
+    }
+  }
+  if (!pixels || w <= 0 || h <= 0) return false;
+  plat_present_rgba(pixels, w, h);
+  return true;
+}
+
+const uint32_t *swgl_color_buffer(void) { return g_gl.default_color; }
+int swgl_width(void) { return g_gl.width; }
+int swgl_height(void) { return g_gl.height; }
+
+void swgl_get_stats(SwglStats *out) {
+  if (!out) return;
+  *out = g_gl.stats;
+  out->last_frame_ms = g_gl.stats.last_frame_ms;
+}
