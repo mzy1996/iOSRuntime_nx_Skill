@@ -121,6 +121,13 @@ int iosrt_run(const IosrtConfig *cfg) {
     return -4;
   }
   macho_print(&g_iosrt.image);
+  if (getenv("ZI_VALIDATE")) {
+    extern void cpu_validate_code(const uint8_t *code, size_t len, gaddr base);
+    const MachoSection *t = find_section(&g_iosrt.image, "__text");
+    if (t) cpu_validate_code(g_iosrt.mem.arena + t->addr, t->size, t->addr);
+    plat_shutdown();
+    return 0;
+  }
   if (getenv("ZI_DUMP_SLOTS")) {
     uint32_t v1 = 0, v2 = 0, v3 = 0;
     gmem_read(&g_iosrt.mem, 0x5931bcu, &v1, 4);

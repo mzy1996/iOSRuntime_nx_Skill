@@ -173,22 +173,22 @@ static bool vfp_two_reg(Cpu *c, uint32_t insn) {
   /* Conversions use opc3 == 1100 for the signed form and 0100 for the unsigned
    * one; the same two opcodes encode float -> int (opc2 == 0xD) and
    * int -> float (opc2 == 8) with bit 7 selecting signedness. */
-  if (opc3 == 0xC || (opc3 == 0x4 && (opc2 == 0x8 || opc2 == 0xD))) {
+  if (opc3 == 0xC || opc3 == 0x4) {
     if (opc2 == 0x7) { /* float <-> float, sz selects the direction */
       if (!is_double) set_dv(c, vd, (double)sv(c, vm * 2));
       else set_sv(c, vd * 2, (float)dv(c, vm));
       return true;
     }
-    if (opc2 == 0x8) { /* integer -> float */
+    if (opc2 == 0x8) { /* integer -> float; opc3 == 1100 is signed */
       uint32_t raw = c->vfp.u[(vm * 2) & 63];
-      double v = sign ? (double)(int32_t)raw : (double)raw;
+      double v = (opc3 == 0xC) ? (double)(int32_t)raw : (double)raw;
       if (is_double) set_dv(c, vd, v);
       else set_sv(c, vd * 2, (float)v);
       return true;
     }
-    if (opc2 == 0xD) { /* float -> integer */
+    if (opc2 == 0xD || opc2 == 0xC) { /* float -> integer; 1101 signed, 1100 unsigned */
       double v = is_double ? dv(c, vm) : (double)sv(c, vm * 2);
-      c->vfp.u[(vd * 2) & 63] = float_to_int_sat(v, sign);
+      c->vfp.u[(vd * 2) & 63] = float_to_int_sat(v, opc2 == 0xD);
       return true;
     }
     return false;

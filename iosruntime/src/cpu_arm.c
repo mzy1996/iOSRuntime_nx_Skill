@@ -609,6 +609,20 @@ static bool arm_media(Cpu *c, uint32_t insn, gaddr pc) {
     c->r[rd] = v & 0xFF;
     return true;
   }
+  if ((insn & 0x0FFF03F0u) == 0x06CF0070u) { /* UXTB16 */
+    uint32_t rot = ((insn >> 10) & 3) * 8;
+    uint32_t v = ror32(c->r[rm], rot);
+    c->r[rd] = (v & 0x00FFu) | ((v >> 8) & 0x00FF0000u);
+    return true;
+  }
+  if ((insn & 0x0FFF03F0u) == 0x068F0070u) { /* SXTB16 */
+    uint32_t rot = ((insn >> 10) & 3) * 8;
+    uint32_t v = ror32(c->r[rm], rot);
+    uint32_t lo = (uint32_t)(int32_t)(int8_t)v;
+    uint32_t hi = (uint32_t)(int32_t)(int8_t)(v >> 16) << 16;
+    c->r[rd] = (lo & 0xFFFFu) | hi;
+    return true;
+  }
   if ((insn & 0x0FFF03F0u) == 0x06FF0070u) { /* UXTH */
     uint32_t rot = ((insn >> 10) & 3) * 8;
     uint32_t v = ror32(c->r[rm], rot);
@@ -986,4 +1000,66 @@ bool arm_step(Cpu *c) {
     return false;
   }
   return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Static decode census                                                */
+/* ------------------------------------------------------------------ */
+
+/* Run every 4-byte word of a code range through the ARM decoder inside a
+ * sandbox arena, so that memory writes cannot escape. Any word the decoder
+ * rejects is a decode gap: at run time it aborts the guest (or, worse, gets
+ * executed with a wrong interpretation). Diagnostics only; enabled by
+ * ZI_VALIDATE=1. */
+void cpu_validate_code(const uint8_t *code, size_t len, gaddr base) {
+  GuestMem *saved = g_guest_mem;
+  static GuestMem sb;
+  size_t n = len / 4;
+  int bad = 0, shown = 0;
+  static uint32_t uniq_word[512], uniq_addr[512], uniq_count[512];
+  memset(&sb, 0, sizeof sb);
+  sb.size = 1u << 20;
+  sb.arena = (uint8_t *)calloc(1, sb.size);
+  if (!sb.arena) {
+    LOGE("cpu", "validate: out of memory");
+    return;
+  }
+  g_guest_mem = &sb;
+  Cpu *c = cpu_create();
+  if (!c) { g_guest_mem = saved; free(sb.arena); return; }
+  LOGI("cpu", "validating %zu instructions at %08x..%08x", n, base, (unsigned)(base + len));
+  for (size_t i = 0; i < n; i++) {
+    gaddr pc = 0x1000u + (gaddr)(i * 4);
+    uint32_t insn;
+    memcpy(&insn, code + i * 4, 4);
+    memcpy(sb.arena + pc, &insn, 4);
+    memset(c->r, 0, sizeof c->r);
+    for (int k = 0; k < 13; k++) c->r[k] = 0x2000 + (uint32_t)k * 4;
+    c->r[13] = 0x3F000;
+    c->r[14] = 0x3F004;
+    c->r[15] = pc;
+    c->cpsr = 0x600000D0u; /* ARM state, flags set */
+    c->tail_call = false;
+    c->fault[0] = 0;
+    if (!arm_exec(c, insn, pc)) {
+      bad++;
+      /* Unique-word census: one line per distinct encoding, with a count. */
+      int found = -1;
+      for (int k = 0; k < shown; k++) {
+        if (uniq_word[k] == insn) { uniq_count[k]++; found = k; break; }
+      }
+      if (found < 0 && shown < 512) {
+        uniq_word[shown] = insn;
+        uniq_addr[shown] = base + i * 4;
+        uniq_count[shown] = 1;
+        shown++;
+      }
+    }
+  }
+  LOGI("cpu", "validate: %d/%zu instructions rejected, %d distinct", bad, n, shown);
+  for (int k = 0; k < shown; k++)
+    LOGW("cpu", "DECODEFAIL first=%08x word=%08x count=%u", uniq_addr[k], uniq_word[k], uniq_count[k]);
+  cpu_destroy(c);
+  g_guest_mem = saved;
+  free(sb.arena);
 }

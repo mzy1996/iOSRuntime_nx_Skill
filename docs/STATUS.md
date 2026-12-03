@@ -62,6 +62,36 @@ Once `drawView:` ran, each new failure was a decoder gap. Fixed:
 * `rand()/srand()` now implement Darwin's FreeBSD LCG instead of forwarding to
   the host C library (different sequence, breaks deterministic data tables).
 
+## Route A result: static decode census
+
+`ZI_VALIDATE=1` runs every 4-byte word of `__text` through the decoder in a
+sandbox and reports the encodings we reject. First run: **2350 rejects**;
+grouped they were:
+
+| encoding | occurrences | state |
+|---|---|---|
+| `vcvt.u32.f32` / `vcvt.u32.f64` (opc2 0xC = unsigned float->int) | 814 | implemented |
+| `uxtb16` / `sxtb16` | 12 | implemented |
+| data words in literal pools (`svc #0xcdab89` = MD5 constant, `cdp2`, `ldc2`, `rfe`) | ~1500 | false positives |
+| `vst4`/`vld1`-looking words with `[pc]` base | ~15 | data |
+
+After the fixes the census reports 1524 rejects and the remaining ones are the
+literal-pool false positives. The pack-parsing crash did **not** change, so that
+failure is a semantic divergence, not a missing instruction.
+
+## Key evidence about the archive
+
+* `CZipReader::scanLocalHeader` embeds the constant `50 4B 03 04` ("PK\x03\x04"),
+  so the engine really does expect a ZIP.
+* Neither `data.pack` (iPad, 61,310,881 B) nor the Vita/iPhone one
+  (58,853,960 B) contains any ZIP structure; both start with `71 0b 3a 2b`.
+* Renaming `data.pack` away changes the failure: the engine then runs 398,860
+  instructions and stops elsewhere, so the archive is on the critical path.
+
+Conclusion: the shipped archive is an encrypted container that the game decrypts
+before the ZIP reader sees it, and our runtime is mis-executing that decryption
+(or the decrypted buffer is landing in the wrong place).
+
 ## Next blocker: the game data archive
 
 The engine now initialises (Irrlicht device, file IO, zlib) and loads
