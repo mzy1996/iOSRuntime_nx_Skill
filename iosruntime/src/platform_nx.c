@@ -4,7 +4,7 @@
  *
  * Layout on the SD card:
  *
- *      sd:/switch/zombieinfection/            data root (saves, logs)
+ *      sdmc:/switch/zombieinfection_nx/            data root (saves, logs)
  *          app/                               extracted .app bundle
  *          saves/
  *          logs/log.txt                       boot log, flushed at shutdown
@@ -78,8 +78,8 @@
 /* State                                                               */
 /* ------------------------------------------------------------------ */
 
-static char g_app_root[PATH_MAX_LEN];  /* "sd:/switch/zombieinfection/app/" */
-static char g_data_root[PATH_MAX_LEN]; /* "sd:/switch/zombieinfection/"     */
+static char g_app_root[PATH_MAX_LEN];  /* "sdmc:/switch/zombieinfection_nx/app/" */
+static char g_data_root[PATH_MAX_LEN]; /* "sdmc:/switch/zombieinfection_nx/"     */
 
 static uint64_t g_start_ns;
 static uint64_t g_frames;
@@ -912,16 +912,16 @@ bool plat_init(const IosrtConfig *cfg) {
 
   app_dir = (cfg && cfg->app_dir && cfg->app_dir[0])
                 ? cfg->app_dir
-                : "sd:/switch/zombieinfection/app";
+                : "sdmc:/switch/zombieinfection_nx/app";
   data_dir = (cfg && cfg->data_dir && cfg->data_dir[0])
                  ? cfg->data_dir
-                 : "sd:/switch/zombieinfection";
+                 : "sdmc:/switch/zombieinfection_nx";
   set_root(g_app_root, app_dir);
   set_root(g_data_root, data_dir);
 
   /* fsdevMountSdmc() is a no-op when libnx already mounted the SD card. */
   fsdevMountSdmc();
-  make_dirs("sd:/switch");
+  make_dirs("sdmc:/switch");
   make_dirs(g_data_root);
   {
     char sub[OUT_PATH_LEN];

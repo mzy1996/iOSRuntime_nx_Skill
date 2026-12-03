@@ -6,8 +6,8 @@
  * platform_nx.c + log.c, so the graphics/audio/input plumbing can be verified
  * on hardware (or in an emulator) before the runtime core exists.
  *
- * Deploy: copy build_nx/smoke.nro to sd:/switch/ and launch it from hbmenu.
- *         The log is written to sd:/switch/zombieinfection/logs/log.txt at
+ * Deploy: copy build_nx/smoke.nro to sdmc:/switch/zombieinfection_nx/ and launch it from hbmenu.
+ *         The log is written to sdmc:/switch/zombieinfection_nx/logs/log.txt at
  *         shutdown; L+R+Minus also exits.
  */
 #include <stdio.h>

@@ -202,12 +202,12 @@ Options: `IOSRT_BUILD_FULL` (ON), `IOSRT_BUILD_SMOKE` (ON), `IOSRT_NX_CONSOLE`
 ### Deployment
 
 ```
-sd:/switch/zombieinfection.nro                  <- copy build_nx/zombieinfection.nro
-sd:/switch/smoke.nro                            <- optional, for the smoke test
-sd:/switch/zombieinfection/                     <- created by the runtime at boot
-sd:/switch/zombieinfection/app/                 <- extracted ZombieInfectioniPadUS.app
-sd:/switch/zombieinfection/saves/
-sd:/switch/zombieinfection/logs/log.txt         <- boot log, written at shutdown
+sdmc:/switch/zombieinfection_nx/zombieinfection.nro  <- copy build_nx/zombieinfection.nro
+sdmc:/switch/zombieinfection_nx/smoke.nro                            <- optional, for the smoke test
+sdmc:/switch/zombieinfection_nx/                     <- created by the runtime at boot
+sdmc:/switch/zombieinfection_nx/app/                 <- extracted ZombieInfectioniPadUS.app
+sdmc:/switch/zombieinfection_nx/saves/
+sdmc:/switch/zombieinfection_nx/logs/log.txt         <- boot log, written at shutdown
 ```
 
 Launch from hbmenu (or `nxlink -s build_nx/zombieinfection.nro` for stdio).
@@ -322,7 +322,7 @@ DEVKITPRO=/opt/devkitpro DEVKITA64=/opt/devkitpro/devkitA64
 == build (platform smoke target) ==
 == build (all targets) ==
 ARTIFACT: ...\build_nx\smoke.nro (246867 bytes)
-deploy: copy ...\build_nx\smoke.nro to sd:/switch/ and launch it from hbmenu
+deploy: copy ...\build_nx\smoke.nro to sdmc:/switch/zombieinfection_nx/ and launch it from hbmenu
 ```
 
 ```

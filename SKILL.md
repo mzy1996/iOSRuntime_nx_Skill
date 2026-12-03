@@ -82,7 +82,7 @@ executables, which cannot be executed at all.
    `tools/ipa_extract.py` unpacks it. Check `LC_ENCRYPTION_INFO.cryptid == 0`
    and that the slices include ARM (`cputype 12`).
 2. **Stage** the `.app` on the SD card:
-   `sd:/switch/<game>/app/<Name>.app/*` plus writable `saves/`, `logs/`.
+   `sdmc:/switch/<game>_nx/app/<Name>.app/*` plus writable `saves/`, `logs/`.
 3. **Configure** an `IosrtConfig` (app dir, data dir, executable path, arena
    size, presentation size) and call `iosrt_run()`.
 4. **Boot loop**: build the host target (`tools/build_host_dev.ps1`), run it,
@@ -93,7 +93,7 @@ executables, which cannot be executed at all.
    the guest's platform functions (`platform_hooks.c`), patches, and the
    `main_nx.c` entry.
 6. **Build** `tools/build_nx.ps1` → `build_nx/<game>.nro`, validate the header
-   with `tests/check_nro.py`, copy to `sd:/switch/`.
+   with `tests/check_nro.py`, copy to `sdmc:/switch/<game>_nx/`.
 
 ## What is implemented (reusable runtime)
 

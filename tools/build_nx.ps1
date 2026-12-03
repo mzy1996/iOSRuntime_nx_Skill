@@ -22,7 +22,7 @@
 
 .EXAMPLE
     .\tools\build_nx.ps1 -Clean -Smoke
-    # copy build_nx\smoke.nro to sd:/switch/ and launch it from hbmenu
+    # copy build_nx\smoke.nro to sdmc:/switch/zombieinfection_nx/ and launch it from hbmenu
 #>
 param(
     [switch]$Clean,
@@ -138,4 +138,4 @@ if ($buildFailed) {
 if ($artifacts.Count -eq 0) { Fail "no .nro was produced in $build" }
 
 Write-Host ""
-Write-Host "deploy: copy $(($artifacts | Select-Object -Last 1)) to sd:/switch/ and launch it from hbmenu"
+Write-Host "deploy: copy $(($artifacts | Select-Object -Last 1)) to sdmc:/switch/zombieinfection_nx/ and launch it from hbmenu"

@@ -50,9 +50,9 @@ gameplay frame has not been reached.
 python tests/check_nro.py build_nx/zombieinfection.nro   # header validation
 ```
 
-Deploy: copy `zombieinfection.nro` to `sd:/switch/` and the extracted
+Deploy: copy `zombieinfection.nro` to `sdmc:/switch/zombieinfection_nx/` and the extracted
 `Payload/ZombieInfectioniPadUS.app` to
-`sd:/switch/zombieinfection/app/ZombieInfectioniPadUS.app/`.
+`sdmc:/switch/zombieinfection_nx/app/ZombieInfectioniPadUS.app/`.
 
 ### Host (headless, for development)
 
