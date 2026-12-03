@@ -43,3 +43,6 @@ __pycache__/
 *.user
 Thumbs.db
 .DS_Store
+
+# stray output files
+NUL
