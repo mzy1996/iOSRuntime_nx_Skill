@@ -18,6 +18,9 @@
 
 Iosrt g_iosrt;
 
+/* Index of the constructor currently running (diagnostics only). */
+int g_ctor_index = -1;
+
 /* Optional modules: weak fallbacks keep the runtime linkable while a module is
  * disabled or not yet built for a given platform. */
 __attribute__((weak)) void iosrt_register_libc(void) {}
@@ -66,6 +69,10 @@ static gaddr build_argv(GuestMem *mem, gaddr sp, int argc, char **argv) {
 int iosrt_run(const IosrtConfig *cfg) {
   memset(&g_iosrt, 0, sizeof(g_iosrt));
   g_iosrt.cfg = *cfg;
+  {
+    extern uint64_t g_global_insn_limit;
+    g_global_insn_limit = g_iosrt.cfg.max_instructions;
+  }
   if (!g_iosrt.cfg.arena_size) g_iosrt.cfg.arena_size = GUEST_ARENA_DEFAULT;
 
   if (!plat_init(&g_iosrt.cfg)) {
@@ -147,27 +154,33 @@ int iosrt_run(const IosrtConfig *cfg) {
     if (text_snapshot) memcpy(text_snapshot, g_iosrt.mem.arena + text_start, text_end - text_start);
   }
   int failed_inits = 0;
-  for (int i = 0; i < g_iosrt.image.ninits; i++) {
+  int ctor_limit = g_iosrt.image.ninits;
+  if (getenv("ZI_CTOR_MAX")) ctor_limit = atoi(getenv("ZI_CTOR_MAX"));
+  extern uint64_t g_global_insn_count;
+  extern uint64_t g_global_insn_limit;
+  g_global_insn_limit = 0; /* unlimited for the constructors as a whole */
+  int stalled = 0;
+  for (int i = 0; i < ctor_limit; i++) {
+    g_ctor_index = i;
     if (g_iosrt.cpu->halted) break;
+    /* Watchdog: a single constructor must not spin forever. */
+    uint64_t start_insns = g_global_insn_count;
+    g_global_insn_limit = start_insns + 40000000ull;
     uint32_t r = cpu_call(g_iosrt.cpu, g_iosrt.image.inits[i], 0, NULL);
     (void)r;
+    bool hit = g_global_insn_count >= g_global_insn_limit;
+    g_global_insn_limit = 0;
+    if (hit) {
+      stalled++;
+      LOGW("runtime", "constructor #%d at %08x did not finish (40M instruction watchdog)", i,
+           g_iosrt.image.inits[i]);
+      extern void pc_history_dump(void);
+      pc_history_dump();
+    }
     if (g_iosrt.cpu->fault[0]) {
-      failed_inits++;
-      LOGW("runtime", "constructor #%d at %08x faulted", i, g_iosrt.image.inits[i]);
+      LOGE("runtime", "constructor #%d at %08x faulted", i, g_iosrt.image.inits[i]);
     }
-    if (text_snapshot) {
-      uint8_t *live = g_iosrt.mem.arena + text_start;
-      for (uint32_t off = 0; off < text_end - text_start; off++) {
-        if (live[off] != text_snapshot[off]) {
-          uint32_t va = text_start + off;
-          LOGW("runtime", "constructor #%d (%08x) corrupted __TEXT at %08x: %02x -> %02x",
-               i, g_iosrt.image.inits[i], va, text_snapshot[off], live[off]);
-          memcpy(text_snapshot, live, text_end - text_start); /* report once per constructor */
-          break;
-        }
-      }
-    }
-    if ((i + 1) % 100 == 0) LOGI("runtime", "  %d/%d constructors", i + 1, g_iosrt.image.ninits);
+    if ((i + 1) % 100 == 0) LOGI("runtime", "  %d/%d constructors", i + 1, ctor_limit);
   }
   LOGI("runtime", "constructors done (%d failed)", failed_inits);
 

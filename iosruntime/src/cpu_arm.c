@@ -698,6 +698,27 @@ static bool arm_media(Cpu *c, uint32_t insn, gaddr pc) {
 /* ARM mode: single load/store                                                */
 /* ------------------------------------------------------------------------- */
 
+/* Diagnostics for stores that land inside the loaded image (they indicate a
+ * mis-computed guest pointer). Enabled with ZI_TRACE_TEXT=1; the first few are
+ * dumped with full register state and the preceding PCs. */
+extern int g_ctor_index;
+void trace_text_store_pub(Cpu *c, uint32_t insn, gaddr pc, gaddr addr);
+static void trace_text_store(Cpu *c, uint32_t insn, gaddr pc, gaddr addr) {
+  static int mode = -1, count;
+  if (mode < 0) mode = getenv("ZI_TRACE_TEXT") ? 1 : 0;
+  if (!mode || count >= 6) return;
+  count++;
+  LOGE("cpu", "STORE#%d ctor=%d insn=%08x pc=%08x addr=%08x", count, g_ctor_index, insn, pc, addr);
+  LOGE("cpu", "  r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x", c->r[0],
+       c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7]);
+  LOGE("cpu", "  r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x sp=%08x lr=%08x", c->r[8], c->r[9],
+       c->r[10], c->r[11], c->r[12], c->r[13], c->r[14]);
+}
+
+void trace_text_store_pub(Cpu *c, uint32_t insn, gaddr pc, gaddr addr) {
+  trace_text_store(c, insn, pc, addr);
+}
+
 static bool arm_ldst(Cpu *c, uint32_t insn, gaddr pc, bool register_offset) {
   bool p = (insn & (1u << 24)) != 0;
   bool u = (insn & (1u << 23)) != 0;
@@ -718,6 +739,7 @@ static bool arm_ldst(Cpu *c, uint32_t insn, gaddr pc, bool register_offset) {
   }
   uint32_t base = read_reg(c, rn, pc);
   gaddr addr = p ? (u ? base + offset : base - offset) : base;
+  if (!l && addr < 0x593000u) trace_text_store(c, insn, pc, addr);
   if (l) {
     uint32_t v = b ? mem_r8(c, addr) : mem_r32(c, addr);
     if (rd == 15) {
@@ -822,6 +844,10 @@ static bool arm_ldm_stm(Cpu *c, uint32_t insn, gaddr pc) {
     } else {
       uint32_t v = c->r[i];
       if (i == 15) v = pc + 12;
+      if (addr < 0x593000u) {
+        extern void trace_text_store_pub(Cpu *c, uint32_t insn, gaddr pc, gaddr addr);
+        trace_text_store_pub(c, insn, pc, addr);
+      }
       mem_w32(c, addr, v);
     }
     addr += 4;
@@ -931,7 +957,7 @@ bool arm_step(Cpu *c) {
   gaddr pc = c->r[15];
   uint32_t insn = mem_r32(c, pc);
   if (c->fault[0]) return false;
-  c->r[15] = pc + 4;
+  c->r[15] = pc + 4; /* default: advance; branches overwrite it */
   if (!arm_exec(c, insn, pc)) {
     if (!c->fault[0]) {
       snprintf(c->fault, sizeof(c->fault), "undefined ARM instruction %08x at %08x", insn, pc);

@@ -51,13 +51,13 @@ void pc_history_dump(void);
 static inline void guard_text_write(Cpu *c, gaddr addr) {
   if (addr >= 0x2944u && addr < 0x43022cu) {  /* __TEXT,__text only */
     static int warned;
-    if (warned < 24) {
+    if (warned < 8) {
       warned++;
       uint32_t insn = 0;
       if (c->r[15] >= 4) memcpy(&insn, g_guest_mem->arena + c->r[15] - 4, 4);
-      LOGE("cpu", "WRITE INTO __TEXT at %08x, insn=%08x pc=%08x lr=%08x sp=%08x r2=%08x r3=%08x caller=%p",
-           addr, insn, c->r[15], c->r[14], c->r[13], c->r[2], c->r[3],
-           __builtin_return_address(0));
+      LOGW("cpu", "write ignored into read-only __TEXT at %08x (insn=%08x pc=%08x lr=%08x)", addr, insn,
+           c->r[15], c->r[14]);
+
       if (warned <= 2) pc_history_dump();
     }
   }

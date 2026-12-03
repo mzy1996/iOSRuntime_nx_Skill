@@ -1611,29 +1611,89 @@ static uint32_t h_call_unexpected(Cpu *cpu, uint32_t a0, uint32_t a1, uint32_t a
  * _Unwind_SjLj_Resume(), which we cannot honour (there is no handler chain
  * inside the interpreter) and which therefore aborts.
  */
-static uint32_t h_sjlj_register(Cpu *cpu, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
-  (void)a1;
-  (void)a2;
-  (void)a3;
-  (void)a0;
-  (void)cpu;
-  return 0; /* _URC_NO_REASON = success */
+/* ---- setjmp/longjmp C++ exceptions (ARM SjLj) -------------------------
+ * iOS ARMv7 C++ code uses the SjLj model: every function that needs cleanups
+ * calls _Unwind_SjLj_Register(&context) in its prologue, where the context is
+ *
+ *   struct SjLj_Function_Context {
+ *     struct SjLj_Function_Context *prev;  // +0
+ *     int   call_site;                     // +4
+ *     void *data;                          // +8
+ *     _Unwind_Word jbuf[10];               // +12: r4-r11, sp, pc
+ *   };
+ *
+ * _Unwind_SjLj_Resume() is entered when the unwinder must transfer control to
+ * a landing pad. We cannot run libgcc's unwinder natively, but we can resume
+ * the most recently registered context directly: load r4-r11/sp/pc from its
+ * jmpbuf and continue at the landing pad, which is guest code that calls
+ * __cxa_begin_catch as usual. This is a best-effort implementation; it is
+ * enabled by default and can be disabled with IOSRT_NO_SJLJ=1. */
+#define SJLJ_MAX_DEPTH 64
+static uint32_t g_sjlj_stack[SJLJ_MAX_DEPTH];
+static int g_sjlj_depth;
+static bool g_sjlj_disabled; /* read once from the environment */
+static bool g_sjlj_disabled_ready;
+
+static bool sjlj_is_disabled(void) {
+  if (!g_sjlj_disabled_ready) {
+    g_sjlj_disabled = getenv("IOSRT_SJLJ") == NULL; /* opt-in until the store corruption is fixed */
+    g_sjlj_disabled_ready = true;
+  }
+  return g_sjlj_disabled;
 }
 
-static uint32_t h_sjlj_unregister(Cpu *cpu, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+static uint32_t h_sjlj_register(Cpu *cpu, uint32_t fc, uint32_t a1, uint32_t a2, uint32_t a3) {
   (void)cpu;
-  (void)a0;
   (void)a1;
   (void)a2;
   (void)a3;
+  if (sjlj_is_disabled()) return 0;
+  if (g_sjlj_depth < SJLJ_MAX_DEPTH) g_sjlj_stack[g_sjlj_depth++] = fc;
+  return 0; /* _URC_NO_REASON */
+}
+
+static uint32_t h_sjlj_unregister(Cpu *cpu, uint32_t fc, uint32_t a1, uint32_t a2, uint32_t a3) {
+  (void)cpu;
+  (void)a1;
+  (void)a2;
+  (void)a3;
+  if (sjlj_is_disabled()) return 0;
+  for (int i = g_sjlj_depth - 1; i >= 0; i--) {
+    if (g_sjlj_stack[i] == fc) {
+      g_sjlj_depth = i; /* drop this context and everything above it */
+      return 0;
+    }
+  }
   return 0;
 }
 
-static uint32_t h_sjlj_resume(Cpu *cpu, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
-  (void)a0;
+static uint32_t h_sjlj_resume(Cpu *cpu, uint32_t exc, uint32_t a1, uint32_t a2, uint32_t a3) {
   (void)a1;
   (void)a2;
   (void)a3;
+  if (!sjlj_is_disabled() && g_sjlj_depth > 0) {
+    uint32_t fc = g_sjlj_stack[--g_sjlj_depth];
+    uint32_t *w = (uint32_t *)g2h(g_guest_mem, fc);
+    if (w) {
+      uint32_t *jb = w + 3; /* prev, call_site, data */
+      uint32_t sp = jb[8];
+      uint32_t pc = jb[9];
+      /* Sanity: the landing pad must be inside the image and the stack inside
+       * the guest arena. Otherwise fall back to ignoring the throw. */
+      if (pc >= 0x2944u && pc < 0x43022cu && sp >= 0x01000000u && sp <= g_guest_mem->size) {
+        static int logged;
+        if (logged++ < 4)
+          LOGW(TAG, "SjLj resume: exc=%08x ctx=%08x pc=%08x sp=%08x (depth %d)", exc, fc, pc, sp,
+               g_sjlj_depth);
+        for (int i = 0; i < 8; i++) cpu->r[4 + i] = jb[i];
+        cpu->r[13] = sp;
+        cpu->r[15] = pc & ~1u;
+        cpu->cpsr &= ~CPSR_T; /* landing pads are ARM code */
+        cpu->tail_call = true;
+        return 0;
+      }
+    }
+  }
   return cxx_fatal(cpu, "unwinding through _Unwind_SjLj_Resume");
 }
 

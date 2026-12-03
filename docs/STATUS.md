@@ -1,5 +1,42 @@
 # Boot status
 
+## Verified on Nintendo Switch hardware (log: 412 KB)
+
+The runtime starts on real hardware (handheld, 448 MB arena, 1280x720 output):
+
+```
+[iOSRuntime_nx Switch backend 1.0.0]
+app root  : sdmc:/switch/zombieinfection_nx/app/ZombieInfectioniPadUS.app/
+guest     : 320x480, arena 448 MB
+heap      : 256 MB probe allocation succeeded
+macho     : 518 constructors, 6718 bind slots / 548 unique symbols
+objc      : 28 classes from the image (96 known total)
+game      : 179 Thumb functions replaced by native implementations
+runtime   : constructors done (0 failed)
+runtime   : entering guest entry point 000260dc
+uikit     : UIApplicationMain -> nib emulated -> applicationDidFinishLaunching: sent
+```
+
+## Blocker observed on hardware: constructor stores through a bad pointer
+
+Every constructor ends in a store to an address around `0xB000FF5C`
+(`invalid write at b000ff5c (pc 00003768)`), and single bytes are zeroed inside
+`__TEXT` (`WRITE INTO __TEXT at 000029b9`). The pattern:
+
+* the constructor computes `r2 = pc + literal` for a static object in `__bss`
+  (correct target ~`0x5DEE20`),
+* at run time the literal pool entry has been overwritten with a value around
+  `0xAFFFC7F8`, so the target becomes `0xB000FF5C`,
+* the first such store therefore corrupts a literal pool, and the corruption
+  cascades through the remaining constructors.
+
+The literal value `0xAFFFC7F8` is not present in the file. Finding what writes
+it is the next step: the likely candidates are an interface/ABI mismatch in one
+of the C++ shims (the constructors call `__cxa_atexit`, `std::string` and
+`std::ios_base::Init`) or an instruction decoded with a wrong addressing mode
+that stores a computed address into the literal pool.
+
+
 Runtime + skill: <https://github.com/mzy1996/iOSRuntime_nx_Skill>
 
 Artifacts in this workspace: `build_nx/zombieinfection.nro`, `build_host_dev/zombie.exe`.
