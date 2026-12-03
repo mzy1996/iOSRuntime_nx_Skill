@@ -1015,7 +1015,7 @@ bool plat_init(const IosrtConfig *cfg) {
   g_console_active = true;
 #endif
 
-  LOGI(TAG, "iOSRuntime_nx Switch backend %s", IOSRT_VERSION);
+  LOGI(TAG, "iOSRuntime_nx Switch backend %s (build %s %s)", IOSRT_VERSION, __DATE__, __TIME__);
   LOGI(TAG, "app root  : %s", g_app_root);
   LOGI(TAG, "data root : %s", g_data_root);
   LOGI(TAG, "mode      : %s", appletGetOperationMode() == AppletOperationMode_Console
