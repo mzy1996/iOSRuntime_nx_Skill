@@ -19,6 +19,8 @@ implementation built on libnx:
   red-black trees, lists), CoreGraphics, MediaPlayer stubs,
 * SD-card asset loading, saves, logs.
 
+**Repository (skill + runtime): <https://github.com/mzy1996/iOSRuntime_nx_Skill>**
+
 ## Status
 
 | Area | State |

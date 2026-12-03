@@ -1,5 +1,10 @@
 # Boot status
 
+Runtime + skill: <https://github.com/mzy1996/iOSRuntime_nx_Skill>
+
+Artifacts in this workspace: `build_nx/zombieinfection.nro`, `build_host_dev/zombie.exe`.
+
+
 Sampled from the host runtime (`build_host_dev\zombie.exe`) on the real
 `Zombie Infection HD 1.0.0` binary (thin ARMv7, decrypted).
 
