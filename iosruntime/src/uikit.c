@@ -942,13 +942,22 @@ static void load_main_nib(void) {
   ((HostWindow *)g2h(g_guest_mem, g_window))->visible = true;
   view_extra(g_window, true);
 
-  /* EAGLView: an application class, instantiated from the nib with a coder. */
+  /* EAGLView: an application class, instantiated from the nib with a coder.
+   * The guest's -initWithCoder: creates the GL context and the framebuffer, so
+   * it must be sent (synchronously) after allocation, exactly like UIKit does
+   * when loading the nib. */
   gaddr gl_cls = objc_class_named("EAGLView");
   if (gl_cls) {
     g_glview = objc_new_object(gl_cls, 0);
     if (g_glview) {
       VIEW(g_glview)->frame = screen_rect();
       view_extra(g_glview, true);
+      gaddr coder_cls = objc_class_named("NSCoder");
+      gaddr coder = coder_cls ? objc_new_object(coder_cls, 0) : 0;
+      gaddr init_coder = objc_selector("initWithCoder:");
+      uint32_t args[1] = {coder};
+      LOGI(TAG, "sending -[EAGLView initWithCoder:] (coder=%08x)", coder);
+      objc_call(g_cpu, g_glview, init_coder, 1, args);
     }
   }
 

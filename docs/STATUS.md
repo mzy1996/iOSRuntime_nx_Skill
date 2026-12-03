@@ -36,6 +36,13 @@ Result on the host after both fixes: 518 constructors complete in ~320 ms with
 EAGLView animation `NSTimer` is created with the correct target and
 `-[EAGLView drawView:]` is invoked.
 
+## Also fixed in the same pass
+
+* The nib emulation now sends `-initWithCoder:` to the EAGLView (UIKit does this
+  when loading the nib); the guest creates its GL context and framebuffer there.
+* `+[NSDictionary dictionaryWithObjectsAndKeys:]` implemented (the view uses it
+  to set the CAEAGLLayer drawable properties).
+
 ## Next blocker: engine singleton not initialised
 
 `drawView:` is entered but the engine object it uses is not constructed:

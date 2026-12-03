@@ -1078,9 +1078,29 @@ static const ObjcMethod m_nsdictionary[] = {
     {"allValues", dict_allkeys},
     {"description", obj_description},
 };
+/* +[NSDictionary dictionaryWithObjectsAndKeys:] is nil-terminated:
+ * value1, key1, value2, key2, ..., nil. */
+static uint32_t dict_class_objects_keys(Cpu *c, uint32_t cls, uint32_t sel, uint32_t value,
+                                        uint32_t key) {
+  (void)cls; (void)sel;
+  HostDict *d = host_dict_new(g_cls_nsdictionary, 8);
+  if (!d) return 0;
+  gaddr dict = h2g(g_guest_mem, d);
+  int arg = 4;
+  while (value && key) {
+    host_dict_set(dict, key, value);
+    value = cpu_arg(c, arg);
+    key = cpu_arg(c, arg + 1);
+    arg += 2;
+    if (arg > 32) break;
+  }
+  return dict;
+}
+
 static const ObjcMethod m_nsdictionary_class[] = {
     {"dictionary", dict_class_dictionary},
     {"dictionaryWithObject:forKey:", dict_class_onepair},
+    {"dictionaryWithObjectsAndKeys:", dict_class_objects_keys},
 };
 static const ObjcMethod m_nsmutabledictionary[] = {
     {"setObject:forKey:", dict_set},
