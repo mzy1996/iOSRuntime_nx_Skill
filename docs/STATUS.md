@@ -43,7 +43,42 @@ EAGLView animation `NSTimer` is created with the correct target and
 * `+[NSDictionary dictionaryWithObjectsAndKeys:]` implemented (the view uses it
   to set the CAEAGLLayer drawable properties).
 
-## Next blocker: engine singleton not initialised
+## Interpreter completeness fixes (found while booting the engine)
+
+Once `drawView:` ran, each new failure was a decoder gap. Fixed:
+
+* **Extra load/store I-bit polarity was inverted.** `I == 1` selects the
+  *immediate* offset form, not the register form. `ldrsb r3,[r5]` was executed
+  as `ldrsb r3,[r5,r0]` (r0 = `this`), producing reads far outside the arena.
+  This was the last "wild pointer" generator.
+* `vmov s<2n>, Rt` / `vmov Rt, s<2n>` (core <-> single-precision move).
+* `vmov.f32 s, #imm` was only accepted for imm8 == 0 (bits 7:4 must be 0000,
+  the high nibble is part of the immediate).
+* `vcvt.{f32,f64}.{u32,u64}` use opc3 == 0100 (unsigned) as well as 1100.
+* `sxtab/sxtah/uxtab/uxtah` (extend-and-add).
+* The software GL entry points were never registered with the import registry
+  (`swgl_imports()` was unused), so every `gl*` call was an unimplemented thunk.
+  The runtime now registers all 104 of them at start-up.
+* `rand()/srand()` now implement Darwin's FreeBSD LCG instead of forwarding to
+  the host C library (different sequence, breaks deterministic data tables).
+
+## Next blocker: the game data archive
+
+The engine now initialises (Irrlicht device, file IO, zlib) and loads
+`data.pack`, then dies in `irr::io::CZipReader::scanLocalHeader`: it frees three
+garbage `core::stringc` buffers and finally jumps to a bogus address.
+
+`data.pack` (61,310,881 bytes) contains **no ZIP structures at all** (no
+`PK\x03\x04`, `PK\x01\x02` or `PK\x05\x06` anywhere in the file); its first
+bytes are `71 0b 3a 2b`, so it is a proprietary container. On the PS Vita port
+the same archive worked after emulating `chdir`, which suggests the game decrypts
+it itself, and that our environment breaks the decryption (or the archive that
+ships with this IPA differs from the one the Vita port used).
+
+Next step: compare the archive with the Vita release, and if identical, trace
+the game's own open/decrypt path (`CFileStream::Open`, `addPakFileArchive`) to
+see which step produces the garbage.
+
 
 `drawView:` is entered but the engine object it uses is not constructed:
 `CSingletonManager::GetInstance()` returns a manager whose field at `+0x28`

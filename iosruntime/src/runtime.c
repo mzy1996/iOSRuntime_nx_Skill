@@ -99,6 +99,15 @@ int iosrt_run(const IosrtConfig *cfg) {
   int w = g_iosrt.cfg.width ? g_iosrt.cfg.width : 320;
   int h = g_iosrt.cfg.height ? g_iosrt.cfg.height : 480;
   if (!swgl_init(w, h)) LOGW("runtime", "software GL initialisation failed");
+  /* Wire the software GL entry points into the import registry: the guest's
+   * OpenGLES imports are dispatched through the same HLE thunks as everything
+   * else. */
+  {
+    const GlImport *gl = swgl_imports();
+    int n = swgl_import_count();
+    for (int i = 0; i < n; i++) hle_register(gl[i].name, gl[i].fn);
+    LOGI("runtime", "%d OpenGL ES entry points registered", n);
+  }
 
   objc_init(g_iosrt.cpu);
   iosrt_register_libc();

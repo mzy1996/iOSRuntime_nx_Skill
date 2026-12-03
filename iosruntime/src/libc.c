@@ -1743,6 +1743,15 @@ static uint32_t lc_fopen(Cpu *cpu, uint32_t gpath, uint32_t gmode, uint32_t c, u
   /* Darwin ignores 'b'; on Windows binary is what keeps fread() byte exact. */
   snprintf(hostmode, sizeof(hostmode), "%s%s", mode, strchr(mode, 'b') ? "" : "b");
   host = path;
+  {
+    static int fsmode = -1;
+    if (fsmode < 0) fsmode = getenv("ZI_TRACE_FS") ? 1 : 0;
+    if (fsmode) {
+      char guest[256];
+      q_cstr(gpath, guest, sizeof(guest));
+      LOGI(TAG, "fopen(\"%s\") mode=%s -> %s", guest, mode, host);
+    }
+  }
   fp = fopen(host, hostmode);
   if (!fp) {
     lc_errno_set(LC_ENOENT);
@@ -2805,13 +2814,20 @@ static uint32_t lc_swscanf(Cpu *cpu, uint32_t wstr, uint32_t wfmt, uint32_t a2, 
 /* Random numbers                                                             */
 /* ------------------------------------------------------------------------- */
 
+/* Darwin's rand()/srand() are the FreeBSD LCG:
+ *     next = next * 1103515245 + 12345;  return (next / 65536) % 32768;
+ * The host C library uses a different generator, and guest code that relies on
+ * deterministic output (obfuscated data tables, key schedules) would diverge. */
+static uint32_t g_darwin_rand_next = 1;
+
 static uint32_t lc_rand(Cpu *cpu, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
   (void)cpu;
   (void)a;
   (void)b;
   (void)c;
   (void)d;
-  return (uint32_t)(rand() & 0x7FFFFFFF);
+  g_darwin_rand_next = g_darwin_rand_next * 1103515245u + 12345u;
+  return (g_darwin_rand_next >> 16) & 0x7FFFu;
 }
 
 static uint32_t lc_srand(Cpu *cpu, uint32_t seed, uint32_t b, uint32_t c, uint32_t d) {
@@ -2819,7 +2835,7 @@ static uint32_t lc_srand(Cpu *cpu, uint32_t seed, uint32_t b, uint32_t c, uint32
   (void)b;
   (void)c;
   (void)d;
-  srand((unsigned)seed);
+  g_darwin_rand_next = seed;
   return 0;
 }
 

@@ -615,6 +615,20 @@ static bool arm_media(Cpu *c, uint32_t insn, gaddr pc) {
     c->r[rd] = v & 0xFFFF;
     return true;
   }
+  /* Extend-and-add: SXTAB/SXTAH/UXTAB/UXTAH (Rd = Rn + extend(rot(Rm))). */
+  if ((insn & 0x0FF00FF0u) == 0x06A00070u || (insn & 0x0FF00FF0u) == 0x06B00070u ||
+      (insn & 0x0FF00FF0u) == 0x06E00070u || (insn & 0x0FF00FF0u) == 0x06F00070u) {
+    uint32_t key = insn & 0x0FF00FF0u;
+    uint32_t rot = ((insn >> 10) & 3) * 8;
+    uint32_t v = ror32(c->r[rm], rot);
+    uint32_t ext;
+    if (key == 0x06A00070u) ext = (uint32_t)(int32_t)(int8_t)v;        /* SXTAB */
+    else if (key == 0x06B00070u) ext = (uint32_t)(int32_t)(int16_t)v;  /* SXTAH */
+    else if (key == 0x06E00070u) ext = v & 0xFF;                       /* UXTAB */
+    else ext = v & 0xFFFF;                                             /* UXTAH */
+    c->r[rd] = c->r[rn] + ext;
+    return true;
+  }
   if ((insn & 0x0FE00070u) == 0x07C00010u) { /* BFI / BFC */
     uint32_t lsb = (insn >> 7) & 31;
     uint32_t msb = (insn >> 16) & 31;
@@ -768,11 +782,14 @@ static bool arm_ldst_extra(Cpu *c, uint32_t insn, gaddr pc) {
   int rn = (int)((insn >> 16) & 15);
   int rd = (int)((insn >> 12) & 15);
   uint32_t offset, imm4h = (insn >> 8) & 0xF, imm4l = insn & 0xF;
+  /* I (bit 22) selects the *immediate* form for halfword/signed loads and
+   * stores; I == 0 means the offset register is in bits 3:0. (Getting this
+   * backwards turns `ldrsb r3,[r5]` into `ldrsb r3,[r5,r0]`.) */
   if (i) {
+    offset = (imm4h << 4) | imm4l;
+  } else {
     int rm = (int)(insn & 15);
     offset = read_reg(c, rm, pc);
-  } else {
-    offset = (imm4h << 4) | imm4l;
   }
   uint32_t base = read_reg(c, rn, pc);
   gaddr addr = p ? (u ? base + offset : base - offset) : base;

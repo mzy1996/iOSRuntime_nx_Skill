@@ -140,7 +140,7 @@ static bool vfp_two_reg(Cpu *c, uint32_t insn) {
   bool sign = (insn & (1u << 7)) != 0;
   int vd = vfp_dreg(insn), vm = vfp_mreg(insn);
 
-  if (opc3 == 0x0 && opc2 == 0x0) { /* VMOV immediate */
+  if (opc3 == 0x0) { /* VMOV immediate: bits 7:4 = 0000, imm4 = opc2, imm4 low = bits 3:0 */
     uint32_t imm8 = ((insn >> 16) & 0xF) << 4 | (insn & 0xF);
     float f = vfp_expand_imm(imm8);
     if (is_double) set_dv(c, vd, (double)f);
@@ -170,7 +170,10 @@ static bool vfp_two_reg(Cpu *c, uint32_t insn) {
     vfp_compare(c, a, b);
     return true;
   }
-  if (opc3 == 0xC) {
+  /* Conversions use opc3 == 1100 for the signed form and 0100 for the unsigned
+   * one; the same two opcodes encode float -> int (opc2 == 0xD) and
+   * int -> float (opc2 == 8) with bit 7 selecting signedness. */
+  if (opc3 == 0xC || (opc3 == 0x4 && (opc2 == 0x8 || opc2 == 0xD))) {
     if (opc2 == 0x7) { /* float <-> float, sz selects the direction */
       if (!is_double) set_dv(c, vd, (double)sv(c, vm * 2));
       else set_sv(c, vd * 2, (float)dv(c, vm));
@@ -317,6 +320,15 @@ bool vfp_exec(Cpu *c, uint32_t insn, gaddr pc) {
 
   /* VMRS / VMSR: bits 11:8 = 1010, bits 7:4 = 0001, bits 23:20 = 111x */
   if (addr_mode == 0xA && low == 0x1 && (opn == 0xE || opn == 0xF)) return vfp_transfer(c, insn);
+  /* VMOV between a core register and a single-precision register:
+   *   opn 0: vmov s<2n>, Rt      opn 1: vmov Rt, s<2n> */
+  if (addr_mode == 0xA && low == 0x1 && (opn == 0x0 || opn == 0x1)) {
+    int rt = (int)((insn >> 12) & 0xF);
+    int vn = (int)(((insn >> 16) & 0xF) | (((insn >> 7) & 1) << 4));
+    if (opn == 0x0) c->vfp.u[(vn * 2) & 63] = c->r[rt];
+    else c->r[rt] = c->vfp.u[(vn * 2) & 63];
+    return true;
+  }
   /* VMOV two core registers: bits 11:8 = 1011, bit 4 = 1, bit 20 = direction */
   if (addr_mode == 0xB && (insn & 0x10) && (opn == 0x4 || opn == 0x5)) return vfp_transfer(c, insn);
   /* Two-register data processing: bits 23:20 = 1011 / 1111 */
