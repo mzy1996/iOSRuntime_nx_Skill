@@ -1516,15 +1516,29 @@ int host_timers_fire(void) {
   return fired;
 }
 
-static uint32_t ns_timer_create(Cpu *c, uint32_t cls, uint32_t sel, uint32_t interval_bits,
-                             uint32_t target) {
+/* -timerWithTimeInterval:target:selector:userInfo:repeats:
+ *
+ * NSTimeInterval is a double, so under the ARM (softfp) procedure call standard
+ * it occupies r2:r3 (8-byte aligned); target/selector/userInfo/repeats follow on
+ * the guest stack at arguments 4..7. */
+static uint32_t ns_timer_create(Cpu *c, uint32_t cls, uint32_t sel, uint32_t lo, uint32_t hi) {
   (void)cls; (void)sel;
-  float interval;
-  memcpy(&interval, &interval_bits, 4);
-  gaddr selector = cpu_arg(c, 4);
-  gaddr user = cpu_arg(c, 5);
-  uint32_t repeats = cpu_arg(c, 6);
-  gaddr obj = host_timer_new(target, selector, user, (double)interval, repeats != 0);
+  uint64_t bits = ((uint64_t)hi << 32) | lo;
+  double interval;
+  memcpy(&interval, &bits, 8);
+  if (getenv("ZI_TRACE_TIMER")) {
+    LOGW(TAG, "timer args: r0=%08x r1=%08x r2=%08x r3=%08x sp=%08x | [sp]=%08x %08x %08x %08x %08x %08x",
+         c->r[0], c->r[1], c->r[2], c->r[3], c->r[13], cpu_arg(c, 4), cpu_arg(c, 5), cpu_arg(c, 6),
+         cpu_arg(c, 7), cpu_arg(c, 8), cpu_arg(c, 9));
+  }
+  gaddr target = cpu_arg(c, 4);
+  gaddr selector = cpu_arg(c, 5);
+  gaddr user = cpu_arg(c, 6);
+  uint32_t repeats = cpu_arg(c, 7);
+  if (!(interval > 0.0) || interval > 60.0) interval = 1.0 / 60.0;
+  gaddr obj = host_timer_new(target, selector, user, interval, repeats != 0);
+  LOGI(TAG, "NSTimer created: target=%08x sel=%s interval=%.4f repeats=%d", target,
+       objc_selector_name(selector), interval, repeats != 0);
   return obj;
 }
 static uint32_t timer_invalidate(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {

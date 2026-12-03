@@ -11,6 +11,7 @@
 #include "iosrt/log.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern GuestMem *g_guest_mem;
@@ -96,15 +97,33 @@ static inline uint8_t mem_r8(Cpu *c, gaddr a) {
   void *p = MEM_HOST(c, a, 1, false);
   return p ? *(uint8_t *)p : 0;
 }
+/* Diagnostic: report writes that target the loaded image, with the value, the
+ * instruction word and the register state. Enabled by ZI_TRACE_TEXT=1. */
+static inline void trace_image_write(Cpu *c, gaddr addr, uint32_t value, int size) {
+  static int mode = -1, count;
+  if (mode < 0) mode = getenv("ZI_TRACE_TEXT") ? 1 : 0;
+  if (!mode || addr < 0x1000u || addr >= 0x593000u || count >= 12) return;
+  count++;
+  uint32_t insn = 0;
+  if (c->r[15] >= 4) memcpy(&insn, g_guest_mem->arena + (c->r[15] - 4), 4);
+  LOGW("cpu", "IMGWRITE#%d addr=%08x val=%08x size=%d pc=%08x insn=%08x lr=%08x ra=%p", count, addr,
+       value, size, c->r[15], insn, c->r[14], __builtin_return_address(1));
+  LOGW("cpu", "  r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x sp=%08x", c->r[0],
+       c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->r[13]);
+}
+
 static inline void mem_w32(Cpu *c, gaddr a, uint32_t v) {
+  trace_image_write(c, a, v, 4);
   void *p = MEM_HOST(c, a, 4, true);
   if (p) memcpy(p, &v, 4);
 }
 static inline void mem_w16(Cpu *c, gaddr a, uint16_t v) {
+  trace_image_write(c, a, v, 2);
   void *p = MEM_HOST(c, a, 2, true);
   if (p) memcpy(p, &v, 2);
 }
 static inline void mem_w8(Cpu *c, gaddr a, uint8_t v) {
+  trace_image_write(c, a, v, 1);
   void *p = MEM_HOST(c, a, 1, true);
   if (p) *(uint8_t *)p = v;
 }

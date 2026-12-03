@@ -520,6 +520,12 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
   g_msgs++;
   if (!recv) return 0;
   const char *selname = objc_selector_name(sel);
+  {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("ZI_TRACE_OBJC") ? 1 : 0;
+    if (trace && g_msgs < 400)
+      LOGD("objc", "-> -[%s %s]", objc_class_name(rd32(recv)), selname);
+  }
   gaddr cls = rd32(recv);
   Resolved r;
   if (!lookup_dispatch(cls, selname, &r)) {

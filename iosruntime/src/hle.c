@@ -224,9 +224,12 @@ bool hle_hook_lookup(gaddr pc, HleFn *out) {
 void hle_invoke_hook(Cpu *cpu, HleFn fn) {
   gaddr lr = cpu->r[14];
   uint32_t result = fn(cpu, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
+  if (cpu->tail_call) {
+    cpu->tail_call = false;
+    return;
+  }
   cpu->r[0] = result;
-  if (!cpu->tail_call) cpu->r[15] = lr;
-  cpu->tail_call = false;
+  cpu->r[15] = lr;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -323,9 +326,15 @@ void hle_invoke(Cpu *cpu, gaddr thunk) {
   } else {
     result = imp->fn(cpu, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
   }
+  if (cpu->tail_call) {
+    /* The handler redirected execution into guest code (objc_msgSend). The
+     * registers are the method's arguments: in particular r0 is `self` and
+     * must NOT be overwritten with the handler's return value. */
+    cpu->tail_call = false;
+    return;
+  }
   cpu->r[0] = result;
-  if (!cpu->tail_call) cpu->r[15] = lr;
-  cpu->tail_call = false;
+  cpu->r[15] = lr;
 }
 
 const char *hle_symbol_name(gaddr thunk) {

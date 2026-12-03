@@ -17,7 +17,35 @@ runtime   : entering guest entry point 000260dc
 uikit     : UIApplicationMain -> nib emulated -> applicationDidFinishLaunching: sent
 ```
 
-## Blocker observed on hardware: constructor stores through a bad pointer
+## Fixed after the hardware log: two decoder/runtime bugs
+
+1. **MOVW/MOVT decoded as extra load/store.** `0xE30F1FFF` (`movw r1,#0xffff`)
+   has the low-byte pattern of an extra load/store (`1xx1`), and the decode
+   order tested that pattern before the instruction class. Every `MOVW` in the
+   constructors was executed as `STRH` with garbage registers, which is exactly
+   what produced the `invalid write at b000ff5c` and `WRITE INTO __TEXT` lines
+   and the cascade that corrupted literal pools. Fixed by requiring
+   `bits 27:25 == 000` for that decode branch.
+2. **Tail-called `objc_msgSend` clobbered `self`.** After redirecting execution
+   into a guest method, the HLE dispatcher still wrote the handler's return
+   value into `r0`; every guest method therefore started with `self = NULL`.
+   Fixed by leaving the register file untouched when the handler redirects.
+
+Result on the host after both fixes: 518 constructors complete in ~320 ms with
+**zero faults**, `applicationDidFinishLaunching:` runs to completion, the
+EAGLView animation `NSTimer` is created with the correct target and
+`-[EAGLView drawView:]` is invoked.
+
+## Next blocker: engine singleton not initialised
+
+`drawView:` is entered but the engine object it uses is not constructed:
+`CSingletonManager::GetInstance()` returns a manager whose field at `+0x28`
+(the engine/application object) is still NULL, so the first virtual call goes
+through a NULL vtable and lands in the zero page. The engine initialisation
+(`Application::Init` / Irrlicht startup) has not run yet; `drawView:` reaches it
+before the app delegate does.
+
+## Historical note: constructor stores through a bad pointer
 
 Every constructor ends in a store to an address around `0xB000FF5C`
 (`invalid write at b000ff5c (pc 00003768)`), and single bytes are zeroed inside

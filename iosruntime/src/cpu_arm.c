@@ -917,8 +917,11 @@ static bool arm_exec(Cpu *c, uint32_t insn, gaddr pc) {
   switch (cls) {
     case 0:
     case 1: {
-      /* Data processing / multiply / miscellaneous. */
-      if ((insn & 0x90) == 0x90) {
+      /* Data processing / multiply / miscellaneous.
+       * Multiply and extra load/store live in the 000 encoding space only
+       * (bits 27:25 == 000). MOVW/MOVT live in 001 and their low byte often
+       * matches the 1xx1 pattern, so the class check is essential. */
+      if (cls == 0 && (insn & 0x90) == 0x90) {
         if (insn & 0x60) return arm_ldst_extra(c, insn, pc);
         if ((insn & 0x0F8000F0u) == 0x00800090u) return arm_multiply(c, insn);
         if ((insn & 0x0F0000F0u) == 0x01000090u) return arm_swap(c, insn);
