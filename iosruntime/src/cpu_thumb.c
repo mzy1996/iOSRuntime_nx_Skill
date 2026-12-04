@@ -18,13 +18,16 @@
 #include "iosrt/hle.h"
 
 /* Thumb-2 helpers shared with the ARM decoder semantics. */
+/* ThumbExpandImm (ARM ARM A5.3.2): 0x00XY00XY, 0xXY00XY00 and 0xXYXYXYXY
+ * replicate the byte; the 0b11 pattern rotates 0x80|imm7. */
 static inline uint32_t thumb_expand_imm(uint32_t imm12) {
   if ((imm12 & 0xC00) == 0) {
+    uint32_t b = imm12 & 0xFF;
     switch ((imm12 >> 8) & 3) {
-      case 0: return imm12 & 0xFF;
-      case 1: return (imm12 & 0xFF) << 16;
-      case 2: return (imm12 & 0xFF) << 24;
-      default: return ((imm12 & 0xFF) << 24) | ((imm12 & 0xFF) << 8);
+      case 0: return b;
+      case 1: return (b << 16) | b;
+      case 2: return (b << 24) | (b << 8);
+      default: return (b << 24) | (b << 16) | (b << 8) | b;
     }
   }
   uint32_t unrotated = 0x80u | (imm12 & 0x7Fu);
@@ -338,6 +341,55 @@ static bool thumb1_exec(Cpu *c, uint16_t hw, gaddr pc) {
 
 /* ------------------------ Thumb-2 (32-bit subset) ------------------------ */
 
+/* Data processing with modified immediate (T3): 11110 i 0 op S Rn / 0 imm3 Rd imm8. */
+static bool thumb2_dp_imm(Cpu *c, uint16_t hw1, uint16_t hw2) {
+  uint32_t i = (hw1 >> 10) & 1;
+  uint32_t op = (hw1 >> 5) & 0xF;
+  bool s_set = (hw1 & 0x10) != 0;
+  uint32_t rn = hw1 & 0xF;
+  uint32_t imm12 = (i << 11) | (((hw2 >> 12) & 7) << 8) | (hw2 & 0xFF);
+  uint32_t rd = (hw2 >> 8) & 0xF;
+  uint32_t imm = thumb_expand_imm(imm12);
+  uint32_t a = (rn == 15) ? 0 : c->r[rn];
+  uint32_t res;
+  bool carry = (c->cpsr & CPSR_C) != 0;
+  bool overflow = false;
+  switch (op) {
+    case 0x0: res = a & imm; break;                       /* AND */
+    case 0x1: res = a & ~imm; break;                      /* BIC */
+    case 0x2: res = (rn == 15) ? imm : (a | imm); break;  /* ORR / MOV.W */
+    case 0x3: res = (rn == 15) ? ~imm : (a | ~imm); break;/* ORN / MVN.W */
+    case 0x4: res = a ^ imm; break;                       /* EOR */
+    case 0x8: {                                           /* ADD.W */
+      uint64_t r = (uint64_t)a + imm;
+      res = (uint32_t)r;
+      carry = (r >> 32) != 0;
+      overflow = ((a ^ res) & (imm ^ res)) >> 31;
+      break;
+    }
+    case 0xD: {                                           /* SUB.W */
+      uint64_t r = (uint64_t)a - imm;
+      res = (uint32_t)r;
+      carry = a >= imm;
+      overflow = ((a ^ imm) & (a ^ res)) >> 31;
+      break;
+    }
+    default: return false;
+  }
+  if (s_set && rd != 15) {
+    c->cpsr = (c->cpsr & ~(CPSR_N | CPSR_Z | CPSR_C | CPSR_V)) |
+              (res & 0x80000000u ? CPSR_N : 0) | (res == 0 ? CPSR_Z : 0) |
+              (carry ? CPSR_C : 0) | (overflow ? CPSR_V : 0);
+  }
+  if (rd == 15) {
+    if (res & 1) c->cpsr |= CPSR_T; else c->cpsr &= ~CPSR_T;
+    c->r[15] = res & ~1u;
+  } else {
+    c->r[rd] = res;
+  }
+  return true;
+}
+
 static bool thumb2_exec(Cpu *c, uint16_t hw1, uint16_t hw2, gaddr pc) {
   /* BL / BLX: 11110 ... with second halfword bit 15 set */
   if ((hw1 & 0xF800) == 0xF000 && (hw2 & 0x8000)) {
@@ -351,7 +403,7 @@ static bool thumb2_exec(Cpu *c, uint16_t hw1, uint16_t hw2, gaddr pc) {
                               ((hw2 & 0x7FF) << 1));
       off = (int32_t)(off << 7) >> 7;
       c->r[14] = (pc + 4) | 1;
-      c->cpsr |= CPSR_T;
+      c->cpsr &= ~CPSR_T; /* BLX targets ARM code */
       c->r[15] = (pc + 4 + (uint32_t)off) & ~3u;
       return true;
     }
@@ -379,6 +431,10 @@ static bool thumb2_exec(Cpu *c, uint16_t hw1, uint16_t hw2, gaddr pc) {
     int32_t off = (int32_t)(imm << 11) >> 11;
     if (cond_passed(c, cond)) c->r[15] = pc + 4 + (uint32_t)off;
     return true;
+  }
+  /* Data processing with modified immediate (AND/ORR/ADD/SUB/.../MOV.W). */
+  if ((hw1 & 0xFA00) == 0xF000 && (hw2 & 0x8000) == 0) {
+    if (thumb2_dp_imm(c, hw1, hw2)) return true;
   }
   /* MOVW / MOVT: 11110 i 10 0100 imm4 ... / 11110 i 10 1100 ... */
   if ((hw1 & 0xFB00) == 0xF200 && ((hw1 >> 4) & 0xF) == 0x4 && (hw2 & 0x8000) == 0) {
@@ -473,10 +529,14 @@ bool thumb_step(Cpu *c) {
   /* IT block: a conditional instruction inside the block. */
   bool cond_ok = true;
   uint32_t size = 2;
+  /* Thumb-2 32-bit instructions have hw1[15:11] = 11101, 11110 or 11111, i.e.
+   * 0xE800..0xFFFF. Testing for 11111 alone missed BL/B.W/MOVW (11110) and the
+   * LDM/STM group (11101), which then decoded as 16-bit garbage. */
+  bool wide = (hw1 & 0xF800) >= 0xE800;
   if (c->itstate) {
     cond_ok = cond_passed(c, c->itstate >> 4);
-    size = ((hw1 & 0xF800) == 0xF800 || (hw1 & 0xF800) == 0xF000) ? 4 : 2;
-  } else if ((hw1 & 0xF800) == 0xF800) {
+    size = wide ? 4 : 2;
+  } else if (wide) {
     size = 4; /* Thumb-2 32-bit instruction */
   }
 

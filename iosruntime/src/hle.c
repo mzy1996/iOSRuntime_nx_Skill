@@ -357,7 +357,9 @@ void hle_invoke(Cpu *cpu, gaddr thunk) {
     return;
   }
   cpu->r[0] = result;
-  cpu->r[15] = lr;
+  /* Interworking return: the mode follows bit 0 of the return address. */
+  if (lr & 1) cpu->cpsr |= 0x20u; else cpu->cpsr &= ~0x20u;
+  cpu->r[15] = lr & ~1u;
 }
 
 const char *hle_symbol_name(gaddr thunk) {
