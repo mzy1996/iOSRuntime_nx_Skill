@@ -1019,10 +1019,78 @@ static bool arm_exec(Cpu *c, uint32_t insn, gaddr pc) {
   }
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Single-step trace for differential testing against Unicorn          */
+/* ------------------------------------------------------------------ */
+
+/* ZI_STEP_TRACE="lo:hi:path" records every executed instruction in
+ * [lo, hi) with its register state before and after, plus a one-shot dump of
+ * the memory regions the guest can touch. tools/diff_trace.py replays the
+ * trace on Unicorn (a reference ARM implementation) and reports the first
+ * instruction whose result differs, which pinpoints an interpreter bug. */
+static FILE *g_step_fp;
+static gaddr g_step_lo, g_step_hi;
+static long g_step_count;
+static bool g_step_open_done;
+
+static void step_trace_open(void) {
+  const char *spec = getenv("ZI_STEP_TRACE");
+  g_step_open_done = true;
+  if (!spec) return;
+  char buf[512];
+  snprintf(buf, sizeof buf, "%s", spec);
+  char *p1 = strchr(buf, ':');
+  if (!p1) return;
+  *p1++ = 0;
+  char *p2 = strchr(p1, ':');
+  if (!p2) return;
+  *p2++ = 0;
+  g_step_lo = (gaddr)strtoul(buf, NULL, 0);
+  g_step_hi = (gaddr)strtoul(p1, NULL, 0);
+  g_step_fp = fopen(p2, "w");
+  if (!g_step_fp) return;
+  /* Memory snapshot: image, low heap and stack. */
+  if (g_guest_mem) {
+    char mp[512];
+    snprintf(mp, sizeof mp, "%s.mem", p2);
+    FILE *mf = fopen(mp, "wb");
+    if (mf) {
+      struct { gaddr start, len; } regions[] = {{0x00000000, 0x00600000},
+                                                {0x01000000, 0x00200000},
+                                                {0x01E00000, 0x00040000},
+                                                {0x1FEE0000, 0x00020000}};
+      for (size_t r = 0; r < sizeof(regions) / sizeof(regions[0]); r++) {
+        gaddr st = regions[r].start, len = regions[r].len;
+        if (st + len > g_guest_mem->size) continue;
+        uint32_t hdr[2] = {(uint32_t)st, (uint32_t)len};
+        fwrite(hdr, sizeof hdr, 1, mf);
+        fwrite(g_guest_mem->arena + st, 1, len, mf);
+      }
+      fclose(mf);
+    }
+  }
+  LOGI("cpu", "step trace %08x..%08x -> %s", g_step_lo, g_step_hi, p2);
+}
+
+static void step_trace_record(Cpu *c, gaddr pc, uint32_t insn, const uint32_t *pre, uint32_t pre_cpsr) {
+  if (!g_step_fp || pc < g_step_lo || pc >= g_step_hi) return;
+  if (g_step_count++ > 4000000) return;
+  fprintf(g_step_fp, "%08x %08x", pc, insn);
+  for (int i = 0; i < 13; i++) fprintf(g_step_fp, " %08x", pre[i]);
+  fprintf(g_step_fp, " %08x %08x", pre[13], pre[14]);
+  for (int i = 0; i < 13; i++) fprintf(g_step_fp, " %08x", c->r[i]);
+  fprintf(g_step_fp, " %08x %08x %08x %08x\n", c->r[13], c->r[14], pre_cpsr, c->cpsr);
+}
+
 bool arm_step(Cpu *c) {
   gaddr pc = c->r[15];
   uint32_t insn = mem_r32(c, pc);
   if (c->fault[0]) return false;
+  if (!g_step_open_done) step_trace_open();
+  bool tracing = g_step_fp && pc >= g_step_lo && pc < g_step_hi;
+  uint32_t pre[16], pre_cpsr = c->cpsr;
+  if (tracing) memcpy(pre, c->r, sizeof pre);
   c->r[15] = pc + 4; /* default: advance; branches overwrite it */
   if (!arm_exec(c, insn, pc)) {
     if (!c->fault[0]) {
@@ -1031,6 +1099,7 @@ bool arm_step(Cpu *c) {
     }
     return false;
   }
+  if (tracing) step_trace_record(c, pc, insn, pre, pre_cpsr);
   return true;
 }
 

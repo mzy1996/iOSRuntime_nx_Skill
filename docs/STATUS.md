@@ -158,6 +158,24 @@ Checks done:
 * The two archives share their first bytes and long byte runs (XOR analysis),
   i.e. they use the same container layout with a positional stream cipher.
 
+## Differential testing against Unicorn
+
+`ZI_STEP_TRACE=lo:hi:path` records every executed instruction in a code window
+with its register state before/after, plus a snapshot of the image, heap and
+stack (`path.mem`). `tools/diff_trace.py` replays each instruction on Unicorn
+(reference ARM implementation) and reports the first instruction whose result
+differs.
+
+Current result on the archive reader window (`0x30e000..0x312000`): the first
+42 instructions match exactly; the first divergence is an instruction that reads
+memory written by an HLE call (`malloc`/`memset`/`fread`), whose effects Unicorn
+cannot replay because the import handlers are native code.
+
+Next step for this tool: implement the handful of imports the reader uses
+(`fopen`, `fread`, `fseek`, `ftell`, `malloc`, `free`, `memset`, `strlen`) as
+Python stubs in the harness so that the whole function can be replayed; the
+first real mismatch then pinpoints the interpreter bug.
+
 ## Next blocker: the game data archive
 
 The engine now initialises (Irrlicht device, file IO, zlib) and loads
