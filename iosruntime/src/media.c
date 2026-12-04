@@ -12,6 +12,7 @@
  * dormant.
  */
 #include "iosrt/host.h"
+#include <stdlib.h>
 #include "iosrt/log.h"
 
 #include <string.h>
@@ -192,7 +193,9 @@ void iosrt_register_media(void) {
       "UITextFieldTextDidChangeNotification",
   };
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-    hle_register_data(names[i], host_nsstring(names[i]));
+    gaddr v = host_nsstring(names[i]);
+    hle_register_data(names[i], v);
+    if (getenv("ZI_TRACE_NOTIFY")) LOGI(TAG, "data %s -> %08x", names[i], v);
   }
 
   objc_register_class("MPMoviePlayerController", "NSObject", 0x20, m_movie_player,

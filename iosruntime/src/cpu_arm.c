@@ -365,7 +365,8 @@ uint32_t cpu_call(Cpu *c, gaddr fn, int nargs, const uint32_t *args) {
   c->fault_pc = saved_fault_pc;
   c->r[0] = result;
   if (stop == CPU_STOP_FAULT) {
-    LOGW("cpu", "guest call %08x faulted", fn);
+    LOGW("cpu", "guest call %08x faulted: %s (pc=%08x addr=%08x write=%d lr=%08x)", fn, c->fault,
+         c->fault_pc, c->fault_addr, (int)c->fault_is_write, c->r[14]);
   }
   return result;
 }

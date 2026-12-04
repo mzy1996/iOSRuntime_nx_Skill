@@ -1785,8 +1785,10 @@ static uint32_t nc_add_observer(Cpu *c, uint32_t self, uint32_t sel, uint32_t ob
         uint32_t w0 = name ? *(uint32_t *)(b + name) : 0;
         uint32_t w1 = name ? *(uint32_t *)(b + name + 4) : 0;
         uint32_t w2 = name ? *(uint32_t *)(b + name + 8) : 0;
-        LOGI(TAG, "addObserver %08x sel=%08x name=%08x [%08x %08x %08x] str=\"%s\" object=%08x",
-             observer, selector, name, w0, w1, w2, name ? nm : "(any)", object);
+        LOGI(TAG, "addObserver %08x sel=%08x name=%08x [%08x %08x %08x] str=\"%s\" object=%08x "
+                  "cls_nsstring=%08x cls_const=%08x",
+             observer, selector, name, w0, w1, w2, name ? nm : "(any)", object, g_cls_nsstring,
+             g_cls_nsconstantstring);
       }
     }
   }
@@ -1801,10 +1803,15 @@ void host_post_notification(const char *name) {
     char nm[128];
     if (g_observers[i].name) {
       name_of(g_observers[i].name, nm, sizeof nm);
-      if (strcmp(nm, name) != 0) continue;
+      /* A name we cannot decode (e.g. a class object passed by the guest)
+       * behaves as "any notification": deliver rather than silently drop. */
+      if (nm[0] && strcmp(nm, name) != 0) continue;
     }
     if (g_observers[i].observer && g_observers[i].selector) {
-      objc_call(g_cpu, g_observers[i].observer, g_observers[i].selector, 0, NULL);
+      /* Observer selectors take one argument: the notification. Pass a string
+       * object carrying the name so callbacks that inspect it do not fault. */
+      uint32_t arg[1] = {host_nsstring(name)};
+      objc_call(g_cpu, g_observers[i].observer, g_observers[i].selector, 1, arg);
       delivered++;
     }
   }
