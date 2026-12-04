@@ -333,7 +333,8 @@ GLFN(i_glLoadMatrixf) {
       static int dumped;
       if (bad && dumped < 2 && getenv("ZI_NAN_WATCH")) {
         dumped++;
-        LOGW(TAG, "glLoadMatrixf got a non-finite matrix from %08x (lr=%08x)", a0, cpu->r[14]);
+        LOGW(TAG, "glLoadMatrixf got a non-finite matrix from %08x (lr=%08x) mode=%04x", a0,
+             cpu->r[14], g_gl.matrix_mode);
         extern void pc_history_dump(void);
         pc_history_dump();
       }
