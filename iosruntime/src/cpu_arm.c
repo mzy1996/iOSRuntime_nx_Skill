@@ -1096,6 +1096,7 @@ static bool g_step_armed;    /* waiting for the entry condition */
 static long g_step_count;
 static long g_step_max = 4000000;
 static long g_step_skip; /* instructions to skip before recording (chunking) */
+static bool g_step_snapshot_done;
 static bool g_step_open_done;
 
 static void step_trace_open(void) {
@@ -1166,6 +1167,46 @@ void step_trace_stores(gaddr addr, const void *data, size_t len) {
   for (size_t i = 0; i < len; i++) fprintf(g_step_fp, "W %08x %08x 1\n", (unsigned)(addr + i), p[i]);
 }
 
+/* HLE calls run native code that writes guest memory directly (strcpy, memset,
+ * object fields, ...). To make the differential harness able to replay those
+ * writes, snapshot the regions the guest uses around every import call and emit
+ * a W record per changed byte. */
+#define HLE_SYNC_REGIONS 2
+static const gaddr k_hle_ranges[HLE_SYNC_REGIONS][2] = {
+    {0x01000000u, 0x00200000u}, /* low heap */
+    {0x1FEE0000u, 0x00020000u}  /* stack     */
+};
+static uint8_t *g_hle_shadow[HLE_SYNC_REGIONS];
+
+void step_trace_hle_begin(void) {
+  if (!g_step_fp || g_step_armed || g_step_skip > 0 || !g_guest_mem) return;
+  if (g_step_count > g_step_max) return;
+  for (int r = 0; r < HLE_SYNC_REGIONS; r++) {
+    gaddr base = k_hle_ranges[r][0];
+    size_t len = k_hle_ranges[r][1];
+    if (base + len > g_guest_mem->size) continue;
+    if (!g_hle_shadow[r]) g_hle_shadow[r] = (uint8_t *)malloc(len);
+    if (g_hle_shadow[r]) memcpy(g_hle_shadow[r], g_guest_mem->arena + base, len);
+  }
+}
+
+void step_trace_hle_end(void) {
+  if (!g_step_fp || g_step_armed || g_step_skip > 0 || !g_guest_mem) return;
+  if (g_step_count > g_step_max) return;
+  for (int r = 0; r < HLE_SYNC_REGIONS; r++) {
+    gaddr base = k_hle_ranges[r][0];
+    size_t len = k_hle_ranges[r][1];
+    if (base + len > g_guest_mem->size || !g_hle_shadow[r]) continue;
+    const uint8_t *live = g_guest_mem->arena + base;
+    for (size_t i = 0; i < len; i++) {
+      if (live[i] != g_hle_shadow[r][i]) {
+        g_hle_shadow[r][i] = live[i];
+        fprintf(g_step_fp, "W %08x %08x 1\n", (unsigned)(base + i), live[i]);
+      }
+    }
+  }
+}
+
 void step_trace_store(gaddr addr, uint32_t value, int size) {
   if (!g_step_fp || g_step_armed || g_step_skip > 0) return;
   if (g_step_count > g_step_max + 200000) return;
@@ -1184,6 +1225,13 @@ static void step_trace_record(Cpu *c, gaddr pc, uint32_t insn, const uint32_t *p
   if (!g_step_fp || pc < g_step_lo || pc >= g_step_hi) return;
   if (g_step_skip > 0) {
     g_step_skip--;
+    /* The memory snapshot must be taken at the *chunk start*, not at the
+     * function entry: otherwise the reference emulator misses every write the
+     * skipped instructions performed and reports false mismatches. */
+    if (g_step_skip == 0 && !g_step_snapshot_done) {
+      step_trace_snapshot();
+      g_step_snapshot_done = true;
+    }
     return;
   }
   if (g_step_count++ > g_step_max) return;
@@ -1281,6 +1329,23 @@ void cpu_validate_code(const uint8_t *code, size_t len, gaddr base) {
   LOGI("cpu", "validate: %d/%zu instructions rejected, %d distinct", bad, n, shown);
   for (int k = 0; k < shown; k++)
     LOGW("cpu", "DECODEFAIL first=%08x word=%08x count=%u", uniq_addr[k], uniq_word[k], uniq_count[k]);
+  /* ldrb r2, [r1, r4] with the registers of the diverging trace step. */
+  sb.arena[0x0F78C] = 0x5c; /* sb is mapped at 0x0F0000 + ... see below */
+  memset(c->r, 0, sizeof c->r);
+  c->r[1] = 0xc;
+  c->r[4] = 0x0F0000 + 0x0F780; /* not used: we map a small sandbox instead */
+  c->r[4] = 0x1000 + 0x780;
+  sb.arena[0x1000 + 0x78c] = 0x5c;
+  uint32_t ldrb_insn = 0xE7D12004u; /* ldrb r2, [r1, r4] */
+  memcpy(sb.arena + 0x2000, &ldrb_insn, 4);
+  c->r[13] = 0x80000;
+  c->r[15] = 0x2000;
+  c->cpsr = 0x600000D0u;
+  c->fault[0] = 0;
+  bool ok4 = arm_exec(c, ldrb_insn, 0x2000);
+  LOGI("selftest", "ldrb r2,[r1,r4] r1=0xc r4=%08x -> r2=%02x (expect 5c), ok=%d", c->r[4],
+       c->r[2] & 0xff, ok4);
+
   cpu_destroy(c);
   g_guest_mem = saved;
   free(sb.arena);

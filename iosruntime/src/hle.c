@@ -224,7 +224,10 @@ bool hle_hook_lookup_named(gaddr pc, HleFn *out, const char **name) {
 
 void hle_invoke_hook(Cpu *cpu, HleFn fn, const char *name) {
   gaddr lr = cpu->r[14];
+  extern void step_trace_hle_begin(void), step_trace_hle_end(void);
+  step_trace_hle_begin();
   uint32_t result = fn(cpu, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
+  step_trace_hle_end();
   {
     extern void step_trace_hle(const char *name, uint32_t ret, uint32_t lr, uint32_t a0,
                                uint32_t a1, uint32_t a2, uint32_t a3);
@@ -330,7 +333,12 @@ void hle_invoke(Cpu *cpu, gaddr thunk) {
     }
     result = 0;
   } else {
-    result = imp->fn(cpu, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
+    {
+      extern void step_trace_hle_begin(void), step_trace_hle_end(void);
+      step_trace_hle_begin();
+      result = imp->fn(cpu, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
+      step_trace_hle_end();
+    }
   }
   {
     extern void step_trace_hle(const char *name, uint32_t ret, uint32_t lr, uint32_t a0,
