@@ -233,9 +233,33 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
         const char *e = getenv("ZI_WATCH_PC");
         wp = e ? (gaddr)strtoul(e, NULL, 0) : 0;
       }
+      if (wp && pc == wp) {
+        /* ZI_WATCH_DUMP="hit:addr:len:path" dumps guest memory at that hit. */
+        static int dinit; static long dhit; static gaddr daddr; static long dlen; static char dpath[256];
+        static long dcount;
+        if (!dinit) {
+          dinit = 1;
+          const char *e = getenv("ZI_WATCH_DUMP");
+          if (e) {
+            dhit = strtol(e, (char **)&e, 0); if (*e == ':') e++;
+            daddr = (gaddr)strtoul(e, (char **)&e, 0); if (*e == ':') e++;
+            dlen = strtol(e, (char **)&e, 0); if (*e == ':') e++;
+            snprintf(dpath, sizeof dpath, "%s", e);
+          }
+        }
+        if (dhit > 0 && ++dcount == dhit) {
+          FILE *df = fopen(dpath, "wb");
+          if (df && g_guest_mem && daddr + (size_t)dlen <= g_guest_mem->size) {
+            fwrite(g_guest_mem->arena + daddr, 1, (size_t)dlen, df);
+            LOGW("cpu", "WATCH_DUMP hit %ld -> %s (%ld bytes at %08x)", dhit, dpath, dlen, daddr);
+          }
+          if (df) fclose(df);
+        }
+      }
       if (wp && pc == wp && wcount < 8) {
         wcount++;
-        LOGW("cpu", "WATCH_PC hit %d at pc=%08x lr=%08x", wcount, pc, c->r[14]);
+        LOGW("cpu", "WATCH_PC hit %d at pc=%08x lr=%08x r0=%08x r1=%08x r2=%08x r3=%08x", wcount, pc,
+             c->r[14], c->r[0], c->r[1], c->r[2], c->r[3]);
       }
     }
     {
@@ -1291,6 +1315,18 @@ static void pc_sample_record(gaddr pc) {
       g_pc_sample_after = strtoull(getenv("ZI_PC_SAMPLE_AFTER"), NULL, 0);
   }
   if (!g_pc_sample_mode) return;
+  {
+    /* Optional gate: only sample after a given presented-frame count. */
+    static long after_present = -2;
+    if (after_present == -2) {
+      const char *e = getenv("ZI_PC_SAMPLE_AFTER_PRESENT");
+      after_present = e ? strtol(e, NULL, 0) : -1;
+    }
+    if (after_present > 0) {
+      extern unsigned g_swgl_present_count;
+      if ((long)g_swgl_present_count < after_present) return;
+    }
+  }
   if (++g_pc_sample_tick < g_pc_sample_after) return;
   uint32_t h = (pc >> 2) & (PC_SAMPLE_SLOTS - 1);
   if (g_pc_sample_count[h] == 0) g_pc_sample_addr[h] = pc;

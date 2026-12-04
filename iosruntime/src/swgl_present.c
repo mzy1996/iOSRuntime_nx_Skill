@@ -16,6 +16,11 @@
  * to texture targets are textures, never the drawable).
  */
 #include "iosrt/swgl_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+unsigned g_swgl_present_count;
+extern GuestMem *g_guest_mem;
 #include "iosrt/platform.h"
 #include "iosrt/log.h"
 
@@ -657,6 +662,59 @@ bool swgl_present(void) {
   {
     static unsigned presents;
     presents++;
+    g_swgl_present_count = presents;
+    /* ZI_PRESENT_DUMP=<n>: dump the guest PC history at the n-th present, so
+     * the call path of a specific frame can be inspected offline. */
+    {
+      static long dump_at = -2;
+      if (dump_at == -2) {
+        const char *e = getenv("ZI_PRESENT_DUMP");
+        dump_at = e ? strtol(e, NULL, 0) : -1;
+      }
+      /* ZI_DUMP_AT="present:addr:len:path;..." dumps guest memory at a frame. */
+      {
+        static int init;
+        static long p_at[8]; static gaddr p_addr[8]; static long p_len[8]; static char p_path[8][256];
+        static int p_n;
+        if (!init) {
+          init = 1;
+          const char *e = getenv("ZI_DUMP_AT");
+          while (e && *e && p_n < 8) {
+            long at = strtol(e, (char **)&e, 0);
+            if (*e == ':') e++;
+            unsigned long ad = strtoul(e, (char **)&e, 0);
+            if (*e == ':') e++;
+            long ln = strtol(e, (char **)&e, 0);
+            if (*e == ':') e++;
+            const char *st = e;
+            while (*e && *e != ';') e++;
+            size_t n = (size_t)(e - st);
+            if (n > 255) n = 255;
+            memcpy(p_path[p_n], st, n);
+            p_path[p_n][n] = 0;
+            p_at[p_n] = at; p_addr[p_n] = ad; p_len[p_n] = ln;
+            p_n++;
+            if (*e == ';') e++;
+          }
+        }
+        for (int k = 0; k < p_n; k++) {
+          if ((long)presents == p_at[k]) {
+            FILE *df = fopen(p_path[k], "wb");
+            if (df && g_guest_mem && p_addr[k] + p_len[k] <= g_guest_mem->size) {
+              fwrite(g_guest_mem->arena + p_addr[k], 1, (size_t)p_len[k], df);
+              LOGI("gl", "present #%u: dumped %ld bytes at %08x to %s", presents, p_len[k],
+                   p_addr[k], p_path[k]);
+            }
+            if (df) fclose(df);
+          }
+        }
+      }
+      if (dump_at > 0 && (long)presents == dump_at) {
+        extern void pc_history_dump(void);
+        LOGI("gl", "present #%u: dumping guest PC history", presents);
+        pc_history_dump();
+      }
+    }
     static int pmod = -1;
     if (pmod < 0) pmod = getenv("ZI_TRACE_GL") ? 1 : 0;
     if (pmod && (presents <= 5 || presents % 60 == 0)) {

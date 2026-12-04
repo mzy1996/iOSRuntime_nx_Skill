@@ -1186,7 +1186,12 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
       break;
     }
     if (g_cpu && g_cpu->halted) break;
-    if (fired == 0) plat_sleep_ms(1);
+    if (fired == 0) {
+      extern bool iosrt_fast_time(void);
+      extern double g_iosrt_time_offset;
+      if (iosrt_fast_time()) g_iosrt_time_offset += 0.001; /* keep the clock moving */
+      else plat_sleep_ms(1);
+    }
   }
   return 0;
 }

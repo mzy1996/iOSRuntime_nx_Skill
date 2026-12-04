@@ -1507,7 +1507,23 @@ static const ObjcMethod m_nsbundle_class[] = {{"mainBundle", bundle_main}};
 static gaddr g_timers[MAX_TIMERS];
 static int g_ntimers;
 
+/* Drop invalidated timers so their slots can be reused. Games commonly create
+ * a fresh NSTimer every frame and invalidate the previous one, which would
+ * otherwise exhaust the table after MAX_TIMERS frames. */
+static void timer_compact(void) {
+  int out = 0;
+  for (int i = 0; i < g_ntimers; i++) {
+    gaddr obj = g_timers[i];
+    if (!obj) continue;
+    HostTimer *t = SELF(HostTimer, obj);
+    if (!t->valid) continue;
+    g_timers[out++] = obj;
+  }
+  g_ntimers = out;
+}
+
 gaddr host_timer_new(gaddr target, gaddr sel, gaddr user, double interval, bool repeats) {
+  if (g_ntimers >= MAX_TIMERS) timer_compact();
   if (g_ntimers >= MAX_TIMERS) return 0;
   gaddr obj = objc_new_object(g_cls_nstimer, sizeof(HostTimer) - sizeof(HostObj));
   if (!obj) return 0;
@@ -1549,6 +1565,7 @@ int host_timers_fire(void) {
     }
     fired++;
   }
+  if (fired) timer_compact();
   return fired;
 }
 
