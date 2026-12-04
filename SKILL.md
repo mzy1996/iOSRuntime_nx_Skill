@@ -136,7 +136,8 @@ docs/boot-trace.md       Unicorn prototype findings (boot sequence)
 docs/build.md            host + Switch build system
 iosruntime/include/      public headers
 iosruntime/src/          runtime implementation
-game/zombieinfection/    reference port glue
+game/<name>/             per-game glue (the reference port lives in
+                         https://github.com/mzy1996/zombieInfection_nx)
 tools/                   analyzer, boot tracer, build scripts
 tests/                   smoke tests + NRO validator
 cmake/ CMakeLists*.txt   host and Switch builds
