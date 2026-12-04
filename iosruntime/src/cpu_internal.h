@@ -64,6 +64,38 @@ static inline void guard_text_write(Cpu *c, gaddr addr) {
   }
 }
 
+
+/* ZI_WATCH_MEM=lo:hi -- log every guest store that lands in [lo,hi).
+ * Diagnostics for tracking down who writes a particular word. */
+extern void step_trace_store(gaddr addr, uint32_t value, int size);
+
+static inline void watch_mem_store(Cpu *c, gaddr addr, uint32_t value, int size) {
+  static int mode = -1;
+  static gaddr lo, hi;
+  static int count;
+  if (mode < 0) {
+    const char *spec = getenv("ZI_WATCH_MEM");
+    mode = 0;
+    if (spec) {
+      char buf[128];
+      snprintf(buf, sizeof buf, "%s", spec);
+      char *p = strchr(buf, ':');
+      if (p) {
+        *p++ = 0;
+        lo = (gaddr)strtoul(buf, NULL, 0);
+        hi = (gaddr)strtoul(p, NULL, 0);
+        mode = 1;
+      }
+    }
+  }
+  if (!mode || addr < lo || addr >= hi || count >= 40) return;
+  count++;
+  uint32_t insn = 0;
+  if (c->r[15] >= 4) memcpy(&insn, g_guest_mem->arena + (c->r[15] - 4), 4);
+  LOGW("cpu", "WATCHW addr=%08x val=%08x size=%d pc=%08x insn=%08x lr=%08x", addr, value, size,
+       c->r[15], insn, c->r[14]);
+}
+
 static inline void *MEM_HOST(Cpu *c, gaddr addr, uint32_t size, bool write) {
   if (__builtin_expect(addr < g_guest_mem->size, 1) && size <= g_guest_mem->size - addr) {
     if (write) guard_text_write(c, addr);
@@ -114,16 +146,22 @@ static inline void trace_image_write(Cpu *c, gaddr addr, uint32_t value, int siz
 
 static inline void mem_w32(Cpu *c, gaddr a, uint32_t v) {
   trace_image_write(c, a, v, 4);
+  watch_mem_store(c, a, v, 4);
+  step_trace_store(a, v, 4);
   void *p = MEM_HOST(c, a, 4, true);
   if (p) memcpy(p, &v, 4);
 }
 static inline void mem_w16(Cpu *c, gaddr a, uint16_t v) {
   trace_image_write(c, a, v, 2);
+  watch_mem_store(c, a, v, 2);
+  step_trace_store(a, v, 2);
   void *p = MEM_HOST(c, a, 2, true);
   if (p) memcpy(p, &v, 2);
 }
 static inline void mem_w8(Cpu *c, gaddr a, uint8_t v) {
   trace_image_write(c, a, v, 1);
+  watch_mem_store(c, a, v, 1);
+  step_trace_store(a, v, 1);
   void *p = MEM_HOST(c, a, 1, true);
   if (p) *(uint8_t *)p = v;
 }

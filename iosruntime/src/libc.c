@@ -1796,7 +1796,17 @@ static uint32_t lc_fread(Cpu *cpu, uint32_t ptr, uint32_t size, uint32_t count, 
   if (count > 0xFFFFFFFFu / size) return 0;
   total = (size_t)size * count;
   if (!q_ptr(ptr, total)) return 0;
-  return (uint32_t)fread(g2h(g_guest_mem, ptr), size, count, slot->fp);
+  {
+    size_t got = fread(g2h(g_guest_mem, ptr), size, count, slot->fp);
+    {
+      extern void step_trace_stores(gaddr addr, const void *data, size_t len);
+      step_trace_stores(ptr, g2h(g_guest_mem, ptr), got * size);
+    }
+    static int fsmode = -1;
+    if (fsmode < 0) fsmode = getenv("ZI_TRACE_FS") ? 1 : 0;
+    if (fsmode) LOGI(TAG, "fread(%u x %u) -> %u items", size, count, (unsigned)got);
+    return (uint32_t)got;
+  }
 }
 
 static uint32_t lc_fwrite(Cpu *cpu, uint32_t ptr, uint32_t size, uint32_t count, uint32_t f) {
@@ -1844,6 +1854,11 @@ static uint32_t lc_ftell(Cpu *cpu, uint32_t f, uint32_t b, uint32_t c, uint32_t 
   }
   pos = ftell(slot->fp);
   if (pos < 0) return (uint32_t)-1;
+  {
+    static int fsmode = -1;
+    if (fsmode < 0) fsmode = getenv("ZI_TRACE_FS") ? 1 : 0;
+    if (fsmode) LOGI(TAG, "ftell -> %ld", (long)pos);
+  }
   return (uint32_t)pos;
 }
 

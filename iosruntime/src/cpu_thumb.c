@@ -462,8 +462,9 @@ static bool thumb_ldst_single(Cpu *c, uint16_t hw1, uint16_t hw2, gaddr pc) {
 bool thumb_step(Cpu *c) {
   gaddr pc = c->r[15];
   HleFn hook;
-  if (hle_hook_lookup(pc, &hook)) {
-    hle_invoke_hook(c, hook);
+  const char *hook_name = NULL;
+  if (hle_hook_lookup_named(pc, &hook, &hook_name)) {
+    hle_invoke_hook(c, hook, hook_name);
     return true;
   }
   uint16_t hw1 = mem_r16(c, pc);

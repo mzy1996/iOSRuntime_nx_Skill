@@ -52,8 +52,9 @@ gaddr hle_thunk_for_symbol(const char *symbol);
  */
 void hle_hook(gaddr target, HleFn fn, const char *name);
 bool hle_hook_lookup(gaddr pc, HleFn *out);
+bool hle_hook_lookup_named(gaddr pc, HleFn *out, const char **name);
 /** Invoke a hook handler and return to the guest's link register. */
-void hle_invoke_hook(Cpu *cpu, HleFn fn);
+void hle_invoke_hook(Cpu *cpu, HleFn fn, const char *name);
 
 /** Statistics / diagnostics. */
 void hle_print_stats(void);

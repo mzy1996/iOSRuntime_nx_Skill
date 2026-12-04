@@ -504,8 +504,10 @@ static bool arm_multiply(Cpu *c, uint32_t insn) {
     return true;
   }
   if ((insn & 0x0F8000F0u) == 0x00800090u) {
-    /* Long multiply: UMULL/UMLAL/SMULL/SMLAL */
-    bool is_signed = (insn & (1u << 22)) == 0;
+    /* Long multiply: UMULL/UMLAL/SMULL/SMLAL.
+     * Bit 22 set selects the *signed* forms: UMULL is 0x08..., SMULL is
+     * 0x0C... in bits 27:20. */
+    bool is_signed = (insn & (1u << 22)) != 0;
     uint32_t lo, hi;
     if (is_signed) {
       int64_t prod = (int64_t)(int32_t)c->r[rm] * (int64_t)(int32_t)c->r[rs];
@@ -1031,6 +1033,9 @@ static bool arm_exec(Cpu *c, uint32_t insn, gaddr pc) {
  * instruction whose result differs, which pinpoints an interpreter bug. */
 static FILE *g_step_fp;
 static gaddr g_step_lo, g_step_hi;
+static gaddr g_step_enter;
+static char g_step_path[512];   /* optional: only start at this pc with a valid object */
+static bool g_step_armed;    /* waiting for the entry condition */
 static long g_step_count;
 static bool g_step_open_done;
 
@@ -1048,29 +1053,68 @@ static void step_trace_open(void) {
   *p2++ = 0;
   g_step_lo = (gaddr)strtoul(buf, NULL, 0);
   g_step_hi = (gaddr)strtoul(p1, NULL, 0);
+  char *p3 = strchr(p2, ':');
+  if (p3) {
+    *p3++ = 0;
+    g_step_enter = (gaddr)strtoul(p3, NULL, 0);
+    g_step_armed = g_step_enter != 0;
+  }
+  snprintf(g_step_path, sizeof g_step_path, "%s", p2);
   g_step_fp = fopen(p2, "w");
   if (!g_step_fp) return;
-  /* Memory snapshot: image, low heap and stack. */
-  if (g_guest_mem) {
-    char mp[512];
-    snprintf(mp, sizeof mp, "%s.mem", p2);
-    FILE *mf = fopen(mp, "wb");
-    if (mf) {
-      struct { gaddr start, len; } regions[] = {{0x00000000, 0x00600000},
-                                                {0x01000000, 0x00200000},
-                                                {0x01E00000, 0x00040000},
-                                                {0x1FEE0000, 0x00020000}};
-      for (size_t r = 0; r < sizeof(regions) / sizeof(regions[0]); r++) {
-        gaddr st = regions[r].start, len = regions[r].len;
-        if (st + len > g_guest_mem->size) continue;
-        uint32_t hdr[2] = {(uint32_t)st, (uint32_t)len};
-        fwrite(hdr, sizeof hdr, 1, mf);
-        fwrite(g_guest_mem->arena + st, 1, len, mf);
-      }
-      fclose(mf);
-    }
-  }
   LOGI("cpu", "step trace %08x..%08x -> %s", g_step_lo, g_step_hi, p2);
+}
+
+/* Called by the HLE dispatcher while the step trace is active: records the
+ * import, its arguments and its result so the harness can reproduce the
+ * handler's memory effects (memset/memcpy/fread/malloc/...) on the reference
+ * emulator. */
+
+/* Write the memory snapshot the differential harness replays. Called when the
+ * trace actually starts recording (not when the window is merely entered),
+ * because the same function runs before its object exists. */
+static void step_trace_snapshot(void) {
+  if (!g_step_fp || !g_guest_mem) return;
+  char mp[512];
+  snprintf(mp, sizeof mp, "%s.mem", g_step_path);
+  FILE *mf = fopen(mp, "wb");
+  if (!mf) return;
+  struct { gaddr start, len; } regions[] = {{0x00000000, 0x00600000},
+                                            {0x01000000, 0x00200000},
+                                            {0x01E00000, 0x00040000},
+                                            {0x1FEE0000, 0x00020000}};
+  for (size_t r = 0; r < sizeof(regions) / sizeof(regions[0]); r++) {
+    gaddr st = regions[r].start, len = regions[r].len;
+    if (st + len > g_guest_mem->size) continue;
+    uint32_t hdr[2] = {(uint32_t)st, (uint32_t)len};
+    fwrite(hdr, sizeof hdr, 1, mf);
+    fwrite(g_guest_mem->arena + st, 1, len, mf);
+  }
+  fclose(mf);
+}
+
+/* Every guest store while the trace is active, including stores performed by
+ * code outside the traced window (callees reached through virtual calls). The
+ * harness applies them so its memory always matches ours. */
+/* Record a block written by an HLE handler (fread/memset/...), so the
+ * differential harness can reproduce it. Capped to keep traces readable. */
+void step_trace_stores(gaddr addr, const void *data, size_t len) {
+  if (!g_step_fp || g_step_armed) return;
+  if (len > 8192) len = 8192;
+  const uint8_t *p = (const uint8_t *)data;
+  for (size_t i = 0; i < len; i++) fprintf(g_step_fp, "W %08x %08x 1\n", (unsigned)(addr + i), p[i]);
+}
+
+void step_trace_store(gaddr addr, uint32_t value, int size) {
+  if (!g_step_fp || g_step_armed) return;
+  fprintf(g_step_fp, "W %08x %08x %d\n", addr, value, size);
+}
+
+void step_trace_hle(const char *name, uint32_t ret, uint32_t lr, uint32_t a0, uint32_t a1,
+                    uint32_t a2, uint32_t a3) {
+  if (!g_step_fp) return;
+  if (lr < g_step_lo || lr >= g_step_hi) return;
+  fprintf(g_step_fp, "H %s %08x %08x %08x %08x %08x\n", name ? name : "?", ret, a0, a1, a2, a3);
 }
 
 static void step_trace_record(Cpu *c, gaddr pc, uint32_t insn, const uint32_t *pre, uint32_t pre_cpsr) {
@@ -1088,7 +1132,17 @@ bool arm_step(Cpu *c) {
   uint32_t insn = mem_r32(c, pc);
   if (c->fault[0]) return false;
   if (!g_step_open_done) step_trace_open();
-  bool tracing = g_step_fp && pc >= g_step_lo && pc < g_step_hi;
+  if (g_step_armed && pc == g_step_enter) {
+    /* Start only once the object pointer has a plausible vtable: the same
+     * function is called before its object is constructed. */
+    uint32_t vt = 0;
+    memcpy(&vt, g_guest_mem->arena + c->r[0], 4);
+    if (vt >= 0x1000u && vt < 0x600000u) {
+      g_step_armed = false;
+      step_trace_snapshot();
+    }
+  }
+  bool tracing = g_step_fp && !g_step_armed && pc >= g_step_lo && pc < g_step_hi;
   uint32_t pre[16], pre_cpsr = c->cpsr;
   if (tracing) memcpy(pre, c->r, sizeof pre);
   c->r[15] = pc + 4; /* default: advance; branches overwrite it */

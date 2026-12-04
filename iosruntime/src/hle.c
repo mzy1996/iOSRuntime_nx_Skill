@@ -206,13 +206,14 @@ void hle_hook(gaddr target, HleFn fn, const char *name) {
   g_nhooks++;
 }
 
-bool hle_hook_lookup(gaddr pc, HleFn *out) {
+bool hle_hook_lookup_named(gaddr pc, HleFn *out, const char **name) {
   int lo = 0, hi = g_nhooks - 1;
   while (lo <= hi) {
     int mid = (lo + hi) >> 1;
     gaddr t = g_hooks[mid].target;
     if (t == pc) {
       *out = g_hooks[mid].fn;
+      if (name) *name = g_hooks[mid].name;
       return true;
     }
     if (t < pc) lo = mid + 1;
@@ -221,9 +222,14 @@ bool hle_hook_lookup(gaddr pc, HleFn *out) {
   return false;
 }
 
-void hle_invoke_hook(Cpu *cpu, HleFn fn) {
+void hle_invoke_hook(Cpu *cpu, HleFn fn, const char *name) {
   gaddr lr = cpu->r[14];
   uint32_t result = fn(cpu, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
+  {
+    extern void step_trace_hle(const char *name, uint32_t ret, uint32_t lr, uint32_t a0,
+                               uint32_t a1, uint32_t a2, uint32_t a3);
+    step_trace_hle(name, result, lr, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
+  }
   if (cpu->tail_call) {
     cpu->tail_call = false;
     return;
@@ -325,6 +331,11 @@ void hle_invoke(Cpu *cpu, gaddr thunk) {
     result = 0;
   } else {
     result = imp->fn(cpu, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
+  }
+  {
+    extern void step_trace_hle(const char *name, uint32_t ret, uint32_t lr, uint32_t a0,
+                               uint32_t a1, uint32_t a2, uint32_t a3);
+    step_trace_hle(imp->name, result, lr, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
   }
   if (cpu->tail_call) {
     /* The handler redirected execution into guest code (objc_msgSend). The

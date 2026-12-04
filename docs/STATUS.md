@@ -176,6 +176,29 @@ Next step for this tool: implement the handful of imports the reader uses
 Python stubs in the harness so that the whole function can be replayed; the
 first real mismatch then pinpoints the interpreter bug.
 
+## SMULL/UMULL: the bug that broke the archive reader
+
+`tools/diff_trace.py` (Unicorn differential) pinpointed it: `smull` is encoded
+with bit 22 **set** (`0x0C...` in bits 27:20) and `umull` with it clear
+(`0x08...`). The interpreter had the test inverted, so every signed 64-bit
+multiply behaved as unsigned. That breaks the compiler's constant-division
+sequences (`smull r2,r3,r1,#magic` + shifts) whenever the dividend is negative,
+which is exactly what the archive reader does while walking its directory.
+
+After the fix, on the real (encrypted-looking) `data.pack`:
+
+| metric | before | after |
+|---|---|---|
+| pack reader | crash (free of garbage) | parses |
+| instructions executed | 500,139 then crash | **32,383,902** |
+| HLE calls | 1,945 | 332,079 |
+| ObjC messages | 168 | 548 |
+| rendered frames | 0 | 52 |
+
+The game now runs its main loop and issues `glDrawElements`; the presented
+frames are still black, which is the next thing to investigate (draw buffer vs
+present buffer, or textures not decoding).
+
 ## Next blocker: the game data archive
 
 The engine now initialises (Irrlicht device, file IO, zlib) and loads
