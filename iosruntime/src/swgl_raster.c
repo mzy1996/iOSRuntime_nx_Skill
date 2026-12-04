@@ -1178,6 +1178,8 @@ static void draw_triangle(DrawCtx *d, const VtxInputs *in, int i0, int i1, int i
            raw[2].cx, raw[2].cy, raw[2].cz, raw[2].cw);
       LOGI("swgl", "tri eye: (%.1f,%.1f,%.1f) (%.1f,%.1f,%.1f) (%.1f,%.1f,%.1f)", raw[0].ex,
            raw[0].ey, raw[0].ez, raw[1].ex, raw[1].ey, raw[1].ez, raw[2].ex, raw[2].ey, raw[2].ez);
+      LOGI("swgl", "tri mv: %.3f %.3f %.3f %.3f | mvp: %.3f %.3f %.3f %.3f", d->mv[0],
+           d->mv[1], d->mv[2], d->mv[3], d->mvp[0], d->mvp[1], d->mvp[2], d->mvp[3]);
     }
   }
   int n = clip_polygon(raw, 3, clipbuf, tmpbuf);
