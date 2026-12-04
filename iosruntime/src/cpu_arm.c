@@ -159,6 +159,22 @@ static inline void report_fault(Cpu *c) {
             }
           }
         }
+        {
+          uint32_t drv = c->r[10];
+          if (drv + 0x60 < g_guest_mem->size) {
+            uint32_t q = *(uint32_t *)(g_guest_mem->arena + drv + 0xc);
+            if (q + 0x60 < g_guest_mem->size) {
+              uint32_t data = *(uint32_t *)(g_guest_mem->arena + q + 0x48);
+              uint32_t count = *(uint32_t *)(g_guest_mem->arena + q + 0x50);
+              LOGE("cpu", "FAULT driver=%08x table_data=%08x count=%u", q, data, count);
+              if (data + 0x60 < g_guest_mem->size) {
+                uint32_t e0 = *(uint32_t *)(g_guest_mem->arena + data + 0x20);
+                uint32_t e1 = *(uint32_t *)(g_guest_mem->arena + data + 0x44);
+                LOGE("cpu", "  entry0.renderer=%08x entry1.renderer=%08x", e0, e1);
+              }
+            }
+          }
+        }
         uint32_t obj = c->r[0];
         if (obj + 0x40 < g_guest_mem->size) {
           uint32_t vt = *(uint32_t *)(g_guest_mem->arena + obj);
@@ -269,6 +285,26 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
       }
     }
     g_last_pc = pc;
+    /* ZI_WATCH_VAL=<hex>: report every change of a guest word, whatever wrote it. */
+    {
+      static gaddr vaddr = 1;
+      static uint32_t vprev;
+      static int vhits;
+      if (vaddr == 1) {
+        const char *e = getenv("ZI_WATCH_VAL");
+        vaddr = e ? (gaddr)strtoul(e, NULL, 0) : 0;
+        if (vaddr && g_guest_mem) vprev = *(uint32_t *)(g_guest_mem->arena + vaddr);
+      }
+      if (vaddr && g_guest_mem && vhits < 12) {
+        uint32_t v = *(uint32_t *)(g_guest_mem->arena + vaddr);
+        if (v != vprev) {
+          vhits++;
+          LOGW("cpu", "WATCH_VAL %08x: %08x -> %08x at pc=%08x lr=%08x", vaddr, vprev, v, pc,
+               c->r[14]);
+          vprev = v;
+        }
+      }
+    }
     pc_history_record(c, pc);
     {
       static gaddr wp = 1; /* ZI_WATCH_PC=<hex>: log first hits of one address */
@@ -308,8 +344,58 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
         }
         if (wp && pc == wp && wcount <= wmax) {
         wcount++;
+        {
+          static int dmode = -1;
+          if (dmode < 0) dmode = getenv("ZI_WATCH_DUMPBUF") ? 1 : 0;
+          if (dmode && g_guest_mem) {
+            uint32_t buf = 0;
+            /* the buffer pointer lives at [sp+4] for CStringTable::Load */
+            buf = *(uint32_t *)(g_guest_mem->arena + c->r[13] + 4);
+            if (buf + 64 < g_guest_mem->size) {
+              LOGW("cpu", "  buf %08x: %08x %08x %08x %08x", buf,
+                   *(uint32_t *)(g_guest_mem->arena + buf),
+                   *(uint32_t *)(g_guest_mem->arena + buf + 4),
+                   *(uint32_t *)(g_guest_mem->arena + buf + 8),
+                   *(uint32_t *)(g_guest_mem->arena + buf + 12));
+            }
+          }
+        }
+        {
+          static int dmode = -1;
+          if (dmode < 0) dmode = getenv("ZI_WATCH_DUMPOBJ") ? 1 : 0;
+          if (dmode && g_guest_mem) {
+            uint32_t o = c->r[0];
+            if (o + 0x40 < g_guest_mem->size) {
+              LOGW("cpu", "  obj %08x:", o);
+              for (int i = 0; i < 12; i++)
+                LOGW("cpu", "    +%02x = %08x", i * 4, *(uint32_t *)(g_guest_mem->arena + o + i * 4));
+            }
+          }
+        }
         LOGW("cpu", "WATCH_PC hit %d at pc=%08x lr=%08x r0=%08x r1=%08x r2=%08x r3=%08x", wcount, pc,
              c->r[14], c->r[0], c->r[1], c->r[2], c->r[3]);
+        {
+          static int smode = -1;
+          if (smode < 0) smode = getenv("ZI_WATCH_STR") ? 1 : 0;
+          if (smode && g_guest_mem) {
+            for (int k = 0; k < 4; k++) {
+              uint32_t p = c->r[k];
+              if (p && p < g_guest_mem->size) {
+                char *str = (char *)(g_guest_mem->arena + p);
+                size_t len = strnlen(str, 64);
+                if (len > 2) {
+                  char tmp[68];
+                  memcpy(tmp, str, len);
+                  tmp[len] = 0;
+                  int printable = 1;
+                  for (size_t i = 0; i < len; i++)
+                    if ((unsigned char)tmp[i] < 32 || (unsigned char)tmp[i] > 126) printable = 0;
+                  if (printable) LOGW("cpu", "  r%d -> \"%s\"", k, tmp);
+                }
+              }
+            }
+          }
+        }
         }
       }
     }
