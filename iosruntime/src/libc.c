@@ -1802,9 +1802,29 @@ static uint32_t lc_fread(Cpu *cpu, uint32_t ptr, uint32_t size, uint32_t count, 
       extern void step_trace_stores(gaddr addr, const void *data, size_t len);
       step_trace_stores(ptr, g2h(g_guest_mem, ptr), got * size);
     }
+    {
+      static int rmode = -1, rcount;
+      if (rmode < 0) rmode = getenv("ZI_TRACE_READS") ? 1 : 0;
+      if (rmode && rcount < 2 && got * size <= 64) {
+        rcount++;
+        extern void pc_history_dump(void);
+        LOGI(TAG, "fread(%u x %u) -- recent PCs:", size, count);
+        pc_history_dump();
+      }
+    }
     static int fsmode = -1;
     if (fsmode < 0) fsmode = getenv("ZI_TRACE_FS") ? 1 : 0;
-    if (fsmode) LOGI(TAG, "fread(%u x %u) -> %u items", size, count, (unsigned)got);
+    if (fsmode) {
+      size_t n = got * size;
+      char txt[80];
+      size_t k = 0;
+      for (size_t b = 0; b < n && k + 1 < sizeof txt; b++) {
+        unsigned char ch = ((const unsigned char *)g2h(g_guest_mem, ptr))[b];
+        txt[k++] = (ch >= 32 && ch < 127) ? (char)ch : '.';
+      }
+      txt[k] = 0;
+      LOGI(TAG, "fread(%u x %u) -> %u : %s", size, count, (unsigned)got, txt);
+    }
     return (uint32_t)got;
   }
 }

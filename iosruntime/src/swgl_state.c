@@ -7,6 +7,8 @@
  * guest is single threaded so no locking is needed.
  */
 #include "iosrt/swgl_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 #include <stdlib.h>
 
@@ -443,6 +445,29 @@ void swgl_gl_load_identity(void) {
 
 void swgl_gl_load_matrixf(const float *m) {
   SwglMatStack *s = current_stack();
+  /* ZI_FIX_PROJ: diagnostic. When the guest hands us a non-finite projection
+   * matrix (its camera maths produced inf/NaN), substitute an orthographic
+   * projection so the rest of the pipeline can be validated. */
+  if (m && s == &g_gl.proj) {
+    static int mode = -1;
+    if (mode < 0) mode = getenv("ZI_FIX_PROJ") ? 1 : 0;
+    if (mode) {
+      int bad = 0;
+      for (int i = 0; i < 16; i++) {
+        float v = m[i];
+        if (!(v == v) || v > 1e30f || v < -1e30f) bad = 1;
+      }
+      if (bad) {
+        printf("swgl: replacing non-finite projection with ortho 768x1024\n");
+        float ortho[16] = {2.0f / 768.0f, 0, 0, 0,
+                           0, -2.0f / 1024.0f, 0, 0,
+                           0, 0, -1.0f, 0,
+                           -1.0f, 1.0f, 0, 1};
+        memcpy(s->m[s->top], ortho, sizeof ortho);
+        return;
+      }
+    }
+  }
   if (!s || !m) return;
   swgl_mat_load(s->m[s->top], m);
 }

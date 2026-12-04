@@ -176,7 +176,7 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
         nmode = getenv("ZI_NAN_WATCH") ? 1 : 0;
         next_check = 1000;
       }
-      if (nmode && hits < 3 && ++next_check >= 64) {
+      if (nmode && hits < 2 && ++next_check >= 4) {
         next_check = 0;
         for (int i = 0; i < 64; i++) {
           uint32_t bits = c->vfp.u[i];
@@ -184,6 +184,9 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
           if (exp == 0xFF) {
             hits++;
             LOGW("cpu", "NON-FINITE s%d = %08x at pc=%08x lr=%08x", i, bits, pc, c->r[14]);
+            LOGW("cpu", "  regs r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x",
+                 c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7]);
+            pc_history_dump();
             pc_history_dump();
             break;
           }

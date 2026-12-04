@@ -93,8 +93,8 @@ static HostRect screen_rect(void) {
   HostRect r;
   r.x = 0;
   r.y = 0;
-  r.w = (float)(swgl_width() ? swgl_width() : 320);
-  r.h = (float)(swgl_height() ? swgl_height() : 480);
+  r.w = (float)(swgl_width() ? swgl_width() : 768);
+  r.h = (float)(swgl_height() ? swgl_height() : 1024);
   return r;
 }
 

@@ -560,8 +560,8 @@ void swgl_gl_read_pixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
 /* -------------------------------------------------------------- lifecycle */
 bool swgl_init(int width, int height) {
   if (g_gl.inited) swgl_shutdown();
-  if (width <= 0) width = 480;
-  if (height <= 0) height = 320;
+  if (width <= 0) width = 1024;
+  if (height <= 0) height = 768;
   if (width > SWGL_MAX_TEXTURE_SIZE) width = SWGL_MAX_TEXTURE_SIZE;
   if (height > SWGL_MAX_TEXTURE_SIZE) height = SWGL_MAX_TEXTURE_SIZE;
 
@@ -665,9 +665,9 @@ bool swgl_present(void) {
         sampled++;
         if ((pixels[i] & 0x00FFFFFFu) != 0) nonblack++;
       }
-      LOGI("gl", "present #%u %dx%d draws=%llu tris=%llu nonblack=%zu/%zu", presents, w, h,
-           (unsigned long long)g_gl.stats.draws, (unsigned long long)g_gl.stats.triangles, nonblack,
-           sampled);
+      LOGI("gl", "present #%u %dx%d draws=%llu tris=%llu tex=%llu nonblack=%zu/%zu", presents, w, h,
+           (unsigned long long)g_gl.stats.draws, (unsigned long long)g_gl.stats.triangles,
+           (unsigned long long)g_gl.stats.texture_uploads, nonblack, sampled);
     }
   }
   plat_present_rgba(pixels, w, h);
