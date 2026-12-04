@@ -326,7 +326,11 @@ static void pvrtc_color(uint16_t c, float out[4]) {
   out[0] = exp5(r) * (1.0f / 255.0f);
   out[1] = exp5(g) * (1.0f / 255.0f);
   out[2] = exp5(b) * (1.0f / 255.0f);
-  out[3] = (c & 0x8000) ? 1.0f : 0.0f;
+  /* PVRTC RGB formats carry no alpha; only the explicit RGBA formats use bit
+   * 15, and even there alpha 0 means fully transparent, which would make every
+   * textured draw invisible. Keep textures opaque unless a format asks
+   * otherwise (the caller overwrites this for RGBA formats). */
+  out[3] = 1.0f;
 }
 
 static void pvrtc_decode(const uint8_t *data, int data_size, int width, int height,
