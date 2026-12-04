@@ -116,7 +116,15 @@ const char *host_string_utf8(gaddr obj) {
   return string_data(obj, &len);
 }
 
-double host_now_seconds(void) { return (double)plat_time_us() / 1e6; }
+/* ZI_FAST_TIME: sleeps advance a virtual clock instead of blocking, so the
+ * guest's timed state machines can be fast-forwarded while debugging. */
+double g_iosrt_time_offset;
+bool iosrt_fast_time(void) {
+  static int mode = -1;
+  if (mode < 0) mode = getenv("ZI_FAST_TIME") ? 1 : 0;
+  return mode != 0;
+}
+double host_now_seconds(void) { return (double)plat_time_us() / 1e6 + g_iosrt_time_offset; }
 
 gaddr host_nsstring(const char *utf8) {
   HostString *s = host_string_new(g_cls_nsstring, utf8);

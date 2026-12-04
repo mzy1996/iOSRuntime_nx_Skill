@@ -1081,7 +1081,7 @@ static int32_t lc_strcmp_n(gaddr a, gaddr b, size_t maxlen, bool fold) {
 static void trace_cmp(Cpu *c, const char *fn, gaddr a, gaddr b) {
   static int mode = -1, count;
   if (mode < 0) mode = getenv("ZI_TRACE_CMP") ? 1 : 0;
-  if (!mode || count++ > 6000) return;
+  if (!mode) return;
   char sa[96], sb[96];
   q_cstr(a, sa, sizeof sa);
   q_cstr(b, sb, sizeof sb);
@@ -1090,6 +1090,7 @@ static void trace_cmp(Cpu *c, const char *fn, gaddr a, gaddr b) {
   /* The GL extension parser generates thousands of "GL_..." comparisons; do
    * not let them consume the log budget. */
   if (strncmp(sa, "GL_", 3) == 0 && strncmp(sb, "GL_", 3) == 0) return;
+  if (count++ > 4000) return;
   LOGI(TAG, "%s(\"%s\", \"%s\")", fn, sa, sb);
   (void)c;
 }
@@ -2471,7 +2472,13 @@ static uint32_t lc_nanosleep(Cpu *cpu, uint32_t req, uint32_t rem, uint32_t c, u
     q_wr32(rem + 4, 0);
   }
   if (sec > 3600) sec = 3600; /* never hang the host on a bogus timeout */
-  plat_sleep_ms((int)(sec * 1000u + (nsec / 1000000u)));
+  {
+    extern double g_iosrt_time_offset;
+    extern bool iosrt_fast_time(void);
+    double secs = (double)sec + (double)nsec / 1e9;
+    if (iosrt_fast_time()) g_iosrt_time_offset += secs;
+    else plat_sleep_ms((int)(secs * 1000.0));
+  }
   return 0;
 }
 
@@ -2481,7 +2488,12 @@ static uint32_t lc_usleep(Cpu *cpu, uint32_t usec, uint32_t b, uint32_t c, uint3
   (void)c;
   (void)d;
   if (usec > 3600000000u) usec = 3600000000u;
-  if (usec >= 1000) plat_sleep_ms((int)(usec / 1000));
+  {
+    extern double g_iosrt_time_offset;
+    extern bool iosrt_fast_time(void);
+    if (iosrt_fast_time()) g_iosrt_time_offset += (double)usec / 1e6;
+    else if (usec >= 1000) plat_sleep_ms((int)(usec / 1000));
+  }
   return 0;
 }
 
