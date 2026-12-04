@@ -166,6 +166,30 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
     if (__builtin_expect(pc == until_pc, 0)) return CPU_STOP_RETURN;
     if (c->halted) return CPU_STOP_HALT;
 
+    /* ZI_NAN_WATCH: scan the VFP register file for the first non-finite value
+     * and report the instruction history that produced it. */
+    {
+      static int nmode = -1;
+      static uint64_t next_check;
+      static int hits;
+      if (nmode < 0) {
+        nmode = getenv("ZI_NAN_WATCH") ? 1 : 0;
+        next_check = 1000;
+      }
+      if (nmode && hits < 3 && ++next_check >= 64) {
+        next_check = 0;
+        for (int i = 0; i < 64; i++) {
+          uint32_t bits = c->vfp.u[i];
+          uint32_t exp = (bits >> 23) & 0xFF;
+          if (exp == 0xFF) {
+            hits++;
+            LOGW("cpu", "NON-FINITE s%d = %08x at pc=%08x lr=%08x", i, bits, pc, c->r[14]);
+            pc_history_dump();
+            break;
+          }
+        }
+      }
+    }
     pc_history_record(c, pc);
     /* ZI_WATCH_PK: periodically look for a decrypted ZIP signature in guest
      * memory. This proves whether the game decrypts data.pack before its ZIP
@@ -1214,6 +1238,54 @@ void cpu_validate_code(const uint8_t *code, size_t len, gaddr base) {
   LOGI("cpu", "validate: %d/%zu instructions rejected, %d distinct", bad, n, shown);
   for (int k = 0; k < shown; k++)
     LOGW("cpu", "DECODEFAIL first=%08x word=%08x count=%u", uniq_addr[k], uniq_word[k], uniq_count[k]);
+  cpu_destroy(c);
+  g_guest_mem = saved;
+  free(sb.arena);
+}
+
+/* ------------------------------------------------------------------ */
+/* Instruction self-test (ZI_SELFTEST=1)                               */
+/* ------------------------------------------------------------------ */
+
+/* Execute single instructions on known inputs and compare with the values a
+ * reference ARM implementation produces. Covers the NEON/VFP forms the game
+ * uses for its matrix maths. */
+void cpu_selftest(void) {
+  static GuestMem sb;
+  GuestMem *saved = g_guest_mem;
+  memset(&sb, 0, sizeof sb);
+  sb.size = 1u << 20;
+  sb.arena = (uint8_t *)calloc(1, sb.size);
+  if (!sb.arena) return;
+  g_guest_mem = &sb;
+  Cpu *c = cpu_create();
+  if (!c) { g_guest_mem = saved; free(sb.arena); return; }
+
+  /* d1 = {2,3}, d2 = {4,5}, d6 = {1,1} */
+  c->vfp.u[2] = 0x40000000u; c->vfp.u[3] = 0x40400000u;
+  c->vfp.u[4] = 0x40800000u; c->vfp.u[5] = 0x40A00000u;
+  c->vfp.u[12] = 0x3F800000u; c->vfp.u[13] = 0x3F800000u;
+  memset(c->r, 0, sizeof c->r);
+  c->r[13] = 0x80000; c->r[15] = 0x1000; c->cpsr = 0x600000D0u;
+
+  uint32_t insn = 0xF3017D12u; /* vmul.f32 d7, d1, d2 */
+  memcpy(sb.arena + 0x1000, &insn, 4);
+  bool ok1 = arm_exec(c, insn, 0x1000);
+  LOGI("selftest", "vmul.f32 d7,d1,d2 -> %g %g (expect 8 15)", *(float *)&c->vfp.u[14],
+       *(float *)&c->vfp.u[15]);
+
+  insn = 0xF2067D07u; /* vadd.f32 d7, d6, d7 */
+  memcpy(sb.arena + 0x1000, &insn, 4);
+  bool ok2 = arm_exec(c, insn, 0x1000);
+  LOGI("selftest", "vadd.f32 d7,d6,d7 -> %g %g (expect 9 16)", *(float *)&c->vfp.u[14],
+       *(float *)&c->vfp.u[15]);
+
+  insn = 0xF3076D15u; /* vmul.f32 d6, d7, d5 */
+  memcpy(sb.arena + 0x1000, &insn, 4);
+  bool ok3 = arm_exec(c, insn, 0x1000);
+  LOGI("selftest", "vmul.f32 d6,d7,d5 -> %g %g", *(float *)&c->vfp.u[12], *(float *)&c->vfp.u[13]);
+  LOGI("selftest", "accepted: %d %d %d", ok1, ok2, ok3);
+
   cpu_destroy(c);
   g_guest_mem = saved;
   free(sb.arena);

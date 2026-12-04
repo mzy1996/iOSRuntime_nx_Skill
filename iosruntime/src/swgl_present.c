@@ -17,6 +17,7 @@
  */
 #include "iosrt/swgl_internal.h"
 #include "iosrt/platform.h"
+#include "iosrt/log.h"
 
 #include <stdlib.h>
 
@@ -653,6 +654,22 @@ bool swgl_present(void) {
     }
   }
   if (!pixels || w <= 0 || h <= 0) return false;
+  {
+    static unsigned presents;
+    presents++;
+    static int pmod = -1;
+    if (pmod < 0) pmod = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (pmod && (presents <= 5 || presents % 60 == 0)) {
+      size_t sampled = 0, nonblack = 0;
+      for (int i = 0; i < w * h; i += 13) {
+        sampled++;
+        if ((pixels[i] & 0x00FFFFFFu) != 0) nonblack++;
+      }
+      LOGI("gl", "present #%u %dx%d draws=%llu tris=%llu nonblack=%zu/%zu", presents, w, h,
+           (unsigned long long)g_gl.stats.draws, (unsigned long long)g_gl.stats.triangles, nonblack,
+           sampled);
+    }
+  }
   plat_present_rgba(pixels, w, h);
   return true;
 }

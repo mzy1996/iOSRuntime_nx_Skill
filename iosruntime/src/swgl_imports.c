@@ -10,6 +10,8 @@
  * registers ("softfp").
  */
 #include "iosrt/swgl_internal.h"
+#include "iosrt/log.h"
+#include <stdlib.h>
 
 #define TAG "swgl"
 
@@ -320,6 +322,23 @@ GLFN(i_glLoadIdentity) {
 
 GLFN(i_glLoadMatrixf) {
   (void)cpu;
+  {
+    const float *mm = fp(a0, 16);
+    if (mm) {
+      int bad = 0;
+      for (int i = 0; i < 16; i++) {
+        float v = mm[i];
+        if (!(v == v) || v > 1e30f || v < -1e30f) bad = 1;
+      }
+      static int dumped;
+      if (bad && dumped < 2 && getenv("ZI_NAN_WATCH")) {
+        dumped++;
+        LOGW(TAG, "glLoadMatrixf got a non-finite matrix from %08x (lr=%08x)", a0, cpu->r[14]);
+        extern void pc_history_dump(void);
+        pc_history_dump();
+      }
+    }
+  }
   swgl_gl_load_matrixf(fp(a0, 16));
   return 0;
 }
@@ -644,12 +663,13 @@ GLFN(i_glGetBooleanv) {
 GLFN(i_glGetFloatv) {
   (void)cpu;
   swgl_gl_get_floatv((GLenum)a0, (gaddr)a1);
-  return 0;
 }
 
 GLFN(i_glGetIntegerv) {
   (void)cpu;
   swgl_gl_get_integerv((GLenum)a0, (gaddr)a1);
+  { static int n; if (n++ < 12) { GuestMem *m = swgl_mem(); int32_t v[4] = {0,0,0,0}; if (gmem_valid(m, a1, 16)) memcpy(v, m->arena + a1, 16);
+      LOGI(TAG, "glGetIntegerv(%04x) -> %d %d %d %d lr=%08x", a0, v[0], v[1], v[2], v[3], cpu->r[14]); } }
   return 0;
 }
 

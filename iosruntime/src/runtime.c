@@ -67,6 +67,11 @@ static gaddr build_argv(GuestMem *mem, gaddr sp, int argc, char **argv) {
 }
 
 int iosrt_run(const IosrtConfig *cfg) {
+  if (getenv("ZI_SELFTEST")) {
+    extern void cpu_selftest(void);
+    cpu_selftest();
+    return 0;
+  }
   memset(&g_iosrt, 0, sizeof(g_iosrt));
   g_iosrt.cfg = *cfg;
   {

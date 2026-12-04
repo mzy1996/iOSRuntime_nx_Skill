@@ -15,6 +15,7 @@
  * implementations, and the game does not depend on MSAA).
  */
 #include "iosrt/swgl_internal.h"
+#include "iosrt/log.h"
 
 #include <stdlib.h>
 
@@ -1167,6 +1168,18 @@ static void draw_triangle(DrawCtx *d, const VtxInputs *in, int i0, int i1, int i
   fetch_vertex(d, in, i1, &raw[1]);
   fetch_vertex(d, in, i2, &raw[2]);
 
+  {
+    static int dbg, dmod = -1;
+    if (dmod < 0) dmod = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (dmod && dbg < 3) {
+      dbg++;
+      LOGI("swgl", "tri clip: (%.2f,%.2f,%.2f,%.3f) (%.2f,%.2f,%.2f,%.3f) (%.2f,%.2f,%.2f,%.3f)",
+           raw[0].cx, raw[0].cy, raw[0].cz, raw[0].cw, raw[1].cx, raw[1].cy, raw[1].cz, raw[1].cw,
+           raw[2].cx, raw[2].cy, raw[2].cz, raw[2].cw);
+      LOGI("swgl", "tri eye: (%.1f,%.1f,%.1f) (%.1f,%.1f,%.1f) (%.1f,%.1f,%.1f)", raw[0].ex,
+           raw[0].ey, raw[0].ez, raw[1].ex, raw[1].ey, raw[1].ez, raw[2].ex, raw[2].ey, raw[2].ez);
+    }
+  }
   int n = clip_polygon(raw, 3, clipbuf, tmpbuf);
   if (n < 3) return;
 
@@ -1351,6 +1364,19 @@ static void build_inputs(VtxInputs *in) {
 static void compute_matrices(DrawCtx *d) {
   static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   memcpy(d->mv, g_gl.mv.m[g_gl.mv.top], sizeof(d->mv));
+  {
+    static int plog, pmod = -1;
+    if (pmod < 0) pmod = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (pmod && plog < 2) {
+      plog++;
+      const float *p = g_gl.proj.m[g_gl.proj.top];
+      LOGI("swgl", "proj.top=%d mv.top=%d (stack depth)", g_gl.proj.top, g_gl.mv.top);
+      LOGI("swgl", "proj row0: %g %g %g %g", p[0], p[4], p[8], p[12]);
+      LOGI("swgl", "proj row1: %g %g %g %g", p[1], p[5], p[9], p[13]);
+      LOGI("swgl", "proj row2: %g %g %g %g", p[2], p[6], p[10], p[14]);
+      LOGI("swgl", "proj row3: %g %g %g %g", p[3], p[7], p[11], p[15]);
+    }
+  }
   swgl_mat_multiply(d->mvp, g_gl.proj.m[g_gl.proj.top], d->mv);
   swgl_normal_matrix(d->mv, d->nrm);
   for (int u = 0; u < SWGL_MAX_TEX_UNITS; u++) {
@@ -1606,5 +1632,26 @@ void swgl_draw_elements(GLenum mode, GLsizei count, GLenum type, gaddr indices) 
   DrawCtx d;
   build_draw_ctx(&d);
   g_gl.stats.draws++;
+  {
+    static int logged, mode = -1;
+    if (mode < 0) mode = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (mode && logged < 4) {
+      logged++;
+      int i0 = -1, i1 = -1, i2 = -1;
+      if (isz == 2) {
+        const uint16_t *p16 = (const uint16_t *)idx;
+        if (count > 0) i0 = p16[0];
+        if (count > 1) i1 = p16[1];
+        if (count > 2) i2 = p16[2];
+      } else {
+        const uint32_t *p32 = (const uint32_t *)idx;
+        if (count > 0) i0 = (int)p32[0];
+        if (count > 1) i1 = (int)p32[1];
+        if (count > 2) i2 = (int)p32[2];
+      }
+      LOGI("swgl", "DrawElements mode=%04x count=%d type=%04x maxv=%u idx0=%d idx1=%d idx2=%d",
+           mode, count, type, (unsigned)maxv, i0, i1, i2);
+    }
+  }
   draw_primitives(&d, &in, mode, count, idx, type, 0, maxv);
 }

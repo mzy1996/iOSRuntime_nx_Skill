@@ -199,6 +199,42 @@ The game now runs its main loop and issues `glDrawElements`; the presented
 frames are still black, which is the next thing to investigate (draw buffer vs
 present buffer, or textures not decoding).
 
+## Hardware run after the SMULL fix
+
+The Switch log confirms the fix: constructors, `initWithCoder`, the animation
+timer, then **8.6 seconds of continuous `drawView:` calls with no fault, no
+out-of-heap free and no wild jump** (250 timer creations). Before the fix the
+same binary died in the archive reader after ~0.5 s.
+
+## Black screen: projection matrix is inf/NaN
+
+With `ZI_TRACE_GL=1` the software renderer reports:
+
+```
+DrawElements mode=0004 count=6 type=1403 idx=0,1,2
+tri eye : (1,1,0) (1,0,0) (0,1,0)        <- vertices are fine
+tri clip: (nan,nan,nan,nan) x3           <- projection produced NaN
+proj row0: -1.86e37 -inf -inf 1
+```
+
+The vertices and the modelview are correct (a 0..1 quad, i.e. the splash
+screen); the projection matrix is garbage. It is computed in guest code and
+loaded with `glLoadMatrixf(1feefbc0)` (a stack buffer), called from the GL
+driver at `0x4052b4`.
+
+Checks done:
+
+* `ZI_SELFTEST=1` executes `vmul.f32 d7,d1,d2` / `vadd.f32 d7,d6,d7` on known
+  inputs and gets `{8,15}` / `{9,16}` - the NEON two-lane arithmetic is correct.
+* `ZI_NAN_WATCH=1` reports the first non-finite float register:
+  `s8 = 0xFFFFFFF7` inside the projection setup at `0x4d0e4`, where the code
+  does `vldr s8, [r1, #0x1c]` - the field holds the *integer* -9, not a float.
+  So the projection parameters fed to the setup are corrupt, not the maths.
+
+Next: find who writes that field (or which ABI/conversion produced an integer
+in a float slot). The differential harness can be pointed at the camera setup
+code once its entry point is known.
+
 ## Next blocker: the game data archive
 
 The engine now initialises (Irrlicht device, file IO, zlib) and loads
