@@ -9,6 +9,7 @@
  */
 #include "iosrt/swgl_internal.h"
 
+extern GuestMem *g_guest_mem;
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -519,6 +520,23 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
     default: break;
   }
   if (known) {
+    {
+      /* ZI_DUMP_TEXRAW=<dir>: keep the raw compressed payload so it can be
+       * compared byte-for-byte against the same asset inside data.pack. */
+      static int rmode = -1, rdumped;
+      if (rmode < 0) rmode = getenv("ZI_DUMP_TEXRAW") ? 1 : 0;
+      if (rmode && src && level == 0 && rdumped < 4) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/raw_%d_%04x_%dx%d_%u.bin", getenv("ZI_DUMP_TEXRAW"), rdumped,
+                 format, width, height, image_size);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+          fwrite(src, 1, image_size, f);
+          fclose(f);
+        }
+        rdumped++;
+      }
+    }
     pvrtc_decode(src, src ? image_size : 0, width, height, two_bpp,
                  t->level[level].pixels);
     {

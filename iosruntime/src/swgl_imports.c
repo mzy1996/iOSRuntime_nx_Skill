@@ -81,8 +81,8 @@ GLFN(i_glCompressedTexImage2D) {
     static int mode = -1;
     if (mode < 0) mode = getenv("ZI_TRACE_TEX") ? 1 : 0;
     if (mode)
-      LOGI(TAG, "CompressedTexImage2D level=%u fmt=%04x %dx%d size=%u", a1, a2, a3,
-           cpu_arg(cpu, 4), cpu_arg(cpu, 6));
+      LOGI(TAG, "CompressedTexImage2D level=%u fmt=%04x %dx%d size=%u data=%08x", a1, a2, a3,
+           cpu_arg(cpu, 4), cpu_arg(cpu, 6), cpu_arg(cpu, 7));
   }
   swgl_gl_compressed_tex_image_2d((GLenum)a0, (GLint)a1, (GLenum)a2, (GLsizei)a3,
                                   (GLsizei)cpu_arg(cpu, 4), (GLint)cpu_arg(cpu, 5),
