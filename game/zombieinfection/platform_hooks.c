@@ -28,6 +28,13 @@
 extern GuestMem *g_guest_mem;
 
 static uint32_t hook_ret0(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+  static int trace = -1, count;
+  if (trace < 0) trace = getenv("ZI_TRACE_STUBS") ? 1 : 0;
+  if (trace && count++ < 60) {
+    gaddr pc = c->r[15];
+    LOGW(TAG, "stub called: pc=%08x lr=%08x a0=%08x a1=%08x a2=%08x a3=%08x", pc, c->r[14], a0, a1,
+         a2, a3);
+  }
   (void)c; (void)a0; (void)a1; (void)a2; (void)a3;
   return 0;
 }
@@ -123,6 +130,19 @@ void iosrt_register_game_hooks(MachoImage *image) {
     HleFn fn = hook_ret0;
     for (size_t s = 0; s < sizeof(specials) / sizeof(specials[0]); s++)
       if (strcmp(name, specials[s].name) == 0) fn = specials[s].fn;
+    /* Only the online/network layer is stubbed: everything else (XP_API file
+     * helpers, SSEncDec, config paths, ...) is real game logic that the Thumb
+     * interpreter executes, exactly like the Vita port runs it natively. */
+    if (fn == hook_ret0) {
+      static const char *const online[] = {"CIPhoneSocket", "threadGetHostByName", "GLXPlayer",
+                                           "gllive",       "Socket",             "Online",
+                                           "GLLive",       "Http",               "Chat"};
+      bool is_online = false;
+      for (size_t k = 0; k < sizeof(online) / sizeof(online[0]); k++)
+        if (strstr(name, online[k])) { is_online = true; break; }
+      if (!is_online) continue; /* leave the original Thumb code in place */
+    }
+    if (fn == hook_ret0 && thumb_hooks < 40) LOGI(TAG, "stub %08x %s", value & ~1u, name);
     hle_hook(value & ~1u, fn, name);
     thumb_hooks++;
   }

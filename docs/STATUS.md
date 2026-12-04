@@ -136,6 +136,28 @@ The archive's magic `0x2b3a0b71` does not appear anywhere in the executable, so
 the game does not know that container format at all - it expects a ZIP. The
 copy shipped in this IPA has been replaced or encrypted by a repacker.
 
+## How the Vita port handles the archive
+
+The Vita port does **not** decode `data.pack`: its CPU executes the original
+ARM and Thumb code natively, so the game's own reader parses the container. The
+only fix their documentation mentions is emulating `chdir`/`getcwd` so that
+Irrlicht's `changeWorkingDirectoryTo(bundle)` and the relative
+`addPakFileArchive("data.pack")` resolve. Their `source/` contains no
+decompression or decryption code at all.
+
+Consequence for this port: the archive is readable by the game, so the crash is
+an interpreter-fidelity problem in the reader path, not a missing format or key.
+
+Checks done:
+
+* The 179 hooked Thumb functions were replaced by `return 0` stubs. Tracing
+  shows only one of them is called during boot (a static initialiser), so they
+  are not involved in the crash.
+* Only the online/network layer is stubbed now (27 functions); the other 152
+  Thumb functions are executed by the Thumb interpreter, like on the Vita.
+* The two archives share their first bytes and long byte runs (XOR analysis),
+  i.e. they use the same container layout with a positional stream cipher.
+
 ## Next blocker: the game data archive
 
 The engine now initialises (Irrlicht device, file IO, zlib) and loads
