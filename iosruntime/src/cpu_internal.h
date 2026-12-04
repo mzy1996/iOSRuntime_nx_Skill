@@ -193,6 +193,44 @@ static inline bool cond_passed(Cpu *c, uint32_t cond) {
 
 /* Barrel shifter. Returns the shifted value and updates *carry when the shift
  * produces one (LSL #0 keeps the previous carry). */
+/* Barrel shifter for *register-specified* shifts (ARM data processing with
+ * bit 4 set). Unlike the immediate encodings, an amount of zero means "no
+ * shift" for every type and leaves the carry unchanged; the shift-by-32
+ * special case only exists in the immediate forms. */
+static inline uint32_t shift_value_reg(int type, uint32_t amount, uint32_t value, int *carry) {
+  if (amount == 0) return value;
+  switch (type) {
+    case 0: /* LSL */
+      if (amount < 32) {
+        *carry = (int)((value >> (32 - amount)) & 1);
+        return value << amount;
+      }
+      *carry = (amount == 32) ? (int)(value & 1) : 0;
+      return 0;
+    case 1: /* LSR */
+      if (amount < 32) {
+        *carry = (int)((value >> (amount - 1)) & 1);
+        return value >> amount;
+      }
+      *carry = (amount == 32) ? (int)(value >> 31) : 0;
+      return 0;
+    case 2: /* ASR */
+      if (amount < 32) {
+        *carry = (int)((value >> (amount - 1)) & 1);
+        return (uint32_t)((int32_t)value >> amount);
+      }
+      *carry = (int)(value >> 31);
+      return (value & 0x80000000u) ? 0xFFFFFFFFu : 0;
+    default: /* ROR */
+      if ((amount & 31) == 0) {
+        *carry = (int)(value >> 31);
+        return value;
+      }
+      *carry = (int)((value >> ((amount & 31) - 1)) & 1);
+      return ror32(value, amount & 31);
+  }
+}
+
 static inline uint32_t shift_value(int type, uint32_t amount, uint32_t value, int *carry) {
   switch (type) {
     case 0: /* LSL */

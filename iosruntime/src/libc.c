@@ -1038,6 +1038,19 @@ static void trace_hle_write(const char *fn, gaddr dst, size_t n, gaddr src) {
          q_rd32(waddr));
 }
 
+
+/* std::vector<T*>::size() const, imported as a weak libstdc++ symbol. The
+ * layout is {begin, end, end_of_storage} with 4-byte elements. */
+static uint32_t lc_vector_size(Cpu *cpu, uint32_t self, uint32_t a1, uint32_t a2, uint32_t a3) {
+  uint32_t b, e;
+  (void)cpu; (void)a1; (void)a2; (void)a3;
+  if (!self || !q_ptr(self, 12)) return 0;
+  b = q_rd32(self);
+  e = q_rd32(self + 4);
+  if (e < b) return 0;
+  return (e - b) >> 2;
+}
+
 static uint32_t lc_memcpy(Cpu *cpu, uint32_t dst, uint32_t src, uint32_t n, uint32_t d) {
   (void)cpu;
   (void)d;
@@ -1851,6 +1864,17 @@ static uint32_t lc_fread(Cpu *cpu, uint32_t ptr, uint32_t size, uint32_t count, 
   if (!q_ptr(ptr, total)) return 0;
   {
     size_t got = fread(g2h(g_guest_mem, ptr), size, count, slot->fp);
+    if ((size_t)size * count >= 4096) {
+      const unsigned char *b = (const unsigned char *)g2h(g_guest_mem, ptr);
+      size_t n = (size_t)got * size;
+      char hex[64];
+      size_t k = 0;
+      for (size_t i = 0; i < 12 && i < n && k + 3 < sizeof hex; i++)
+        k += (size_t)snprintf(hex + k, sizeof hex - k, "%02x", b[i]);
+      hex[k] = 0;
+      LOGW(TAG, "big fread(%u x %u) -> %u (pos=%ld) ptr=%08x head=%s", size, count, (unsigned)got,
+           ftell(slot->fp), ptr, hex);
+    }
     {
       extern void step_trace_stores(gaddr addr, const void *data, size_t len);
       step_trace_stores(ptr, g2h(g_guest_mem, ptr), got * size);
@@ -3160,6 +3184,8 @@ void iosrt_register_libc(void) {
 
   /* Strings and raw memory. */
   hle_register("memcpy", lc_memcpy);
+  hle_register("__ZNKSt6vectorIP6CSoundSaIS1_EE4sizeEv", lc_vector_size);
+  hle_register("__ZNKSt6vectorIiSaIiEE4sizeEv", lc_vector_size);
   hle_register("memmove", lc_memmove);
   hle_register("memset", lc_memset);
   hle_register("memcmp", lc_memcmp);

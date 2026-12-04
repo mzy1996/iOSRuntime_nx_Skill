@@ -361,6 +361,33 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
           }
         }
         {
+          static int tmode = -1;
+          if (tmode < 0) tmode = getenv("ZI_WATCH_DUMPR3") ? 1 : 0;
+          if (tmode && g_guest_mem) {
+            uint32_t b = c->r[3];
+            if (b && b + 0x80 < g_guest_mem->size) {
+              for (int i = 0; i < 32; i++)
+                LOGW("cpu", "  entry+%02x = %08x", i * 4, *(uint32_t *)(g_guest_mem->arena + b + i * 4));
+            }
+          }
+        }
+        {
+          static int rmode = -1;
+          if (rmode < 0) rmode = getenv("ZI_WATCH_DUMPR1") ? 1 : 0;
+          if (rmode && g_guest_mem) {
+            uint32_t b = c->r[1];
+            if (b && b + 32 < g_guest_mem->size) {
+              LOGW("cpu", "  r1 buf %08x: %08x %08x %08x %08x %08x %08x", b,
+                   *(uint32_t *)(g_guest_mem->arena + b),
+                   *(uint32_t *)(g_guest_mem->arena + b + 4),
+                   *(uint32_t *)(g_guest_mem->arena + b + 8),
+                   *(uint32_t *)(g_guest_mem->arena + b + 12),
+                   *(uint32_t *)(g_guest_mem->arena + b + 16),
+                   *(uint32_t *)(g_guest_mem->arena + b + 20));
+            }
+          }
+        }
+        {
           static int dmode = -1;
           if (dmode < 0) dmode = getenv("ZI_WATCH_DUMPOBJ") ? 1 : 0;
           if (dmode && g_guest_mem) {
@@ -683,7 +710,8 @@ static bool arm_dp_register(Cpu *c, uint32_t insn, gaddr pc) {
     amount = (insn >> 7) & 31;
   }
   uint32_t value = read_reg(c, rm, pc);
-  uint32_t op2 = shift_value(type, amount, value, &carry);
+  uint32_t op2 = (insn & 0x10) ? shift_value_reg(type, amount, value, &carry)
+                               : shift_value(type, amount, value, &carry);
   return arm_dp_common(c, insn, pc, op2, carry);
 }
 
@@ -1480,7 +1508,10 @@ bool arm_step(Cpu *c) {
     /* Start only once the object pointer has a plausible vtable: the same
      * function is called before its object is constructed. */
     uint32_t vt = 0;
-    memcpy(&vt, g_guest_mem->arena + c->r[0], 4);
+    static int force = -1;
+    if (force < 0) force = getenv("ZI_STEP_FORCE") ? 1 : 0;
+    if (force) vt = 0x1000; /* arm unconditionally */
+    else if (c->r[0] + 4 < g_guest_mem->size) memcpy(&vt, g_guest_mem->arena + c->r[0], 4);
     if (vt >= 0x1000u && vt < 0x600000u) {
       g_step_armed = false;
       step_trace_snapshot();
