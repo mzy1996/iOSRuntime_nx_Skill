@@ -937,6 +937,138 @@ static const ObjcMethod m_generic_view[] = {
     {"setSeparatorStyle:", noop}, {"setRowHeight:", noop},
 };
 
+
+/* ------------------------------------------------------------------------- */
+/* Touch input (UITouch / UIEvent / NSSet)                                    */
+/* ------------------------------------------------------------------------- */
+
+/* The guest expects UIKit to deliver touches; without them games that wait for
+ * a tap (splash screens, menus) never advance. The platform layer already
+ * polls the Switch touch screen / host mouse, so all that is missing is the
+ * UIKit side: a UITouch object carrying the position and the responder calls. */
+typedef struct {
+  HostObj h;
+  float x, y, px, py;
+  int phase;
+} HostTouch;
+
+typedef struct {
+  HostObj h;
+  gaddr item;
+} HostSet;
+
+static gaddr g_cls_uitouch, g_cls_uievent, g_cls_nsset;
+static gaddr g_touch_obj, g_touch_set, g_touch_event;
+
+static HostTouch *touch_of(gaddr obj) {
+  return obj ? (HostTouch *)g2h(g_guest_mem, obj) : NULL;
+}
+
+static uint32_t touch_location(Cpu *c, uint32_t self, uint32_t sel, uint32_t view, uint32_t a3) {
+  HostTouch *t = touch_of(self);
+  (void)sel; (void)view; (void)a3;
+  c->r[0] = t ? rect_bits(t->x) : rect_bits(0.0f);
+  c->r[1] = t ? rect_bits(t->y) : rect_bits(0.0f);
+  return 0;
+}
+static uint32_t touch_previous(Cpu *c, uint32_t self, uint32_t sel, uint32_t view, uint32_t a3) {
+  HostTouch *t = touch_of(self);
+  (void)sel; (void)view; (void)a3;
+  c->r[0] = t ? rect_bits(t->px) : rect_bits(0.0f);
+  c->r[1] = t ? rect_bits(t->py) : rect_bits(0.0f);
+  return 0;
+}
+static uint32_t touch_phase(Cpu *c, uint32_t self, uint32_t sel, uint32_t a2, uint32_t a3) {
+  HostTouch *t = touch_of(self);
+  (void)sel; (void)a2; (void)a3;
+  return (uint32_t)(t ? t->phase : 3);
+}
+static uint32_t touch_view(Cpu *c, uint32_t self, uint32_t sel, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)sel; (void)a2; (void)a3;
+  return g_glview;
+}
+static uint32_t ret_one(Cpu *c, uint32_t self, uint32_t sel, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)sel; (void)a2; (void)a3;
+  return 1;
+}
+static uint32_t set_any(Cpu *c, uint32_t self, uint32_t sel, uint32_t a2, uint32_t a3) {
+  HostSet *s = self ? (HostSet *)g2h(g_guest_mem, self) : NULL;
+  (void)c; (void)sel; (void)a2; (void)a3;
+  return s ? s->item : 0;
+}
+static uint32_t event_touches(Cpu *c, uint32_t self, uint32_t sel, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)sel; (void)a2; (void)a3;
+  return g_touch_set;
+}
+
+static const ObjcMethod m_uitouch[] = {
+    {"locationInView:", touch_location},
+    {"previousLocationInView:", touch_previous},
+    {"phase", touch_phase},
+    {"view", touch_view},
+    {"tapCount", ret_one},
+    {"timestamp", ret_zero},
+};
+static const ObjcMethod m_uievent[] = {
+    {"allTouches", event_touches},
+    {"touchesForView:", event_touches},
+    {"touchesForWindow:", event_touches},
+};
+static const ObjcMethod m_nsset[] = {
+    {"anyObject", set_any},
+    {"count", ret_one},
+    {"allObjects", set_any},
+};
+
+static void ui_touch_init(void) {
+  g_cls_uitouch = objc_register_class("UITouch", "NSObject", sizeof(HostTouch), m_uitouch,
+                                      (int)(sizeof(m_uitouch) / sizeof(m_uitouch[0])));
+  g_cls_uievent = objc_register_class("UIEvent", "NSObject", sizeof(HostSet), m_uievent,
+                                      (int)(sizeof(m_uievent) / sizeof(m_uievent[0])));
+  g_cls_nsset = objc_register_class("NSSet", "NSObject", sizeof(HostSet), m_nsset,
+                                    (int)(sizeof(m_nsset) / sizeof(m_nsset[0])));
+  g_touch_obj = objc_new_object(g_cls_uitouch, 0);
+  g_touch_event = objc_new_object(g_cls_uievent, 0);
+  g_touch_set = objc_new_object(g_cls_nsset, 0);
+  if (g_touch_set) ((HostSet *)g2h(g_guest_mem, g_touch_set))->item = g_touch_obj;
+  LOGI(TAG, "touch input classes registered");
+}
+
+/* Deliver one touch phase to the first responder that implements it. */
+static void ui_touch_deliver(int phase, int x, int y) {
+  HostTouch *t = touch_of(g_touch_obj);
+  static const char *const names[5] = {"touchesBegan:withEvent:", "touchesMoved:withEvent:",
+                                       "touchesMoved:withEvent:", "touchesEnded:withEvent:",
+                                       "touchesCancelled:withEvent:"};
+  uint32_t args[2];
+  gaddr sel;
+  gaddr recv;
+  if (!t || !g_cpu) return;
+  t->px = t->x;
+  t->py = t->y;
+  t->x = (float)x;
+  t->y = (float)y;
+  t->phase = phase;
+  sel = objc_selector(names[phase]);
+  if (!sel) return;
+  args[0] = g_touch_set;
+  args[1] = g_touch_event;
+  for (recv = g_glview; recv; recv = (recv == g_glview ? g_window : 0)) {
+    bool r = objc_responds(recv, sel);
+    {
+      static int n = -1;
+      if (n < 0) n = getenv("ZI_TRACE_UI") ? 0 : 99;
+      if (n++ < 8)
+        LOGI(TAG, "touch deliver phase=%d to %08x (%s) responds=%d", phase, recv,
+             recv == g_glview ? "glview" : "window", (int)r);
+    }
+    if (r) {
+      objc_call(g_cpu, recv, sel, 2, args);
+      return;
+    }
+  }
+}
+
 /* ------------------------------------------------------------------------- */
 /* UIApplicationMain and run loop                                             */
 /* ------------------------------------------------------------------------- */
@@ -1012,11 +1144,42 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
 
   /* Run loop: timers drive the game; the platform supplies input and vsync. */
   uint64_t frames = 0;
+  int prev_touch = 0, prev_x = 0, prev_y = 0;
+  /* ZI_AUTO_TAP=<frame>:<x>:<y> synthesises one tap (host testing). */
+  long tap_frame = -1;
+  int tap_x = 0, tap_y = 0;
+  if (getenv("ZI_AUTO_TAP")) {
+    const char *sp = getenv("ZI_AUTO_TAP");
+    tap_frame = strtol(sp, (char **)&sp, 0);
+    if (*sp == ':') sp++;
+    tap_x = (int)strtol(sp, (char **)&sp, 0);
+    if (*sp == ':') sp++;
+    tap_y = (int)strtol(sp, NULL, 0);
+  }
   while (1) {
     extern int host_timers_fire(void);
     int fired = host_timers_fire();
     PlatInput in;
     plat_poll_input(&in);
+    if (tap_frame >= 0 && frames == (uint64_t)tap_frame) {
+      LOGI(TAG, "auto tap at (%d,%d)", tap_x, tap_y);
+      ui_touch_deliver(0, tap_x, tap_y);
+      in.touch_active = 1;
+      in.touch_x = tap_x;
+      in.touch_y = tap_y;
+    }
+    if (in.touch_active && !prev_touch) {
+      ui_touch_deliver(0, in.touch_x, in.touch_y);
+    } else if (in.touch_active && (in.touch_x != prev_x || in.touch_y != prev_y)) {
+      ui_touch_deliver(1, in.touch_x, in.touch_y);
+    } else if (!in.touch_active && prev_touch) {
+      ui_touch_deliver(3, prev_x, prev_y);
+    }
+    if (in.touch_active) {
+      prev_x = in.touch_x;
+      prev_y = in.touch_y;
+    }
+    prev_touch = in.touch_active;
     frames++;
     if (g_iosrt.cfg.max_frames && frames > (uint64_t)g_iosrt.cfg.max_frames) {
       LOGI(TAG, "frame budget reached (%llu), stopping", (unsigned long long)frames);
@@ -1106,6 +1269,7 @@ static void uikit_install_classes(void) {
   g_cls_nscoder = objc_register_class("NSCoder", "NSObject", 8, m_nscoder,
                                       (int)(sizeof(m_nscoder) / sizeof(m_nscoder[0])));
   objc_register_class_methods("NSCoder", m_nscoder_class, 1);
+  ui_touch_init();
   g_cls_eaglcontext = objc_register_class("EAGLContext", "NSObject", sizeof(HostEaglContext),
                                           m_eaglcontext,
                                           (int)(sizeof(m_eaglcontext) / sizeof(m_eaglcontext[0])));

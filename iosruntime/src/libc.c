@@ -922,32 +922,31 @@ static const char *lc_translate(gaddr gpath, char *out, size_t out_size) {
 /* ------------------------------------------------------------------------- */
 
 static uint32_t lc_malloc(Cpu *cpu, uint32_t size, uint32_t b, uint32_t c, uint32_t d) {
-  (void)cpu;
+  gaddr p;
   (void)b;
   (void)c;
   (void)d;
   if (!g_guest_mem) return 0;
+  if (size == 0) size = 1;
+  p = gmem_alloc(g_guest_mem, size);
+  if (!p) {
+    static bool warned;
+    lc_errno_set(LC_ENOMEM);
+    if (!warned) {
+      warned = true;
+      LOGW(TAG, "malloc(%u) failed: guest heap exhausted", (unsigned)size);
+    }
+    return 0;
+  }
   {
     static int amode = -1, acount;
     if (amode < 0) amode = getenv("ZI_TRACE_ALLOC") ? 1 : 0;
-    if (amode && acount < 24 && size >= 8192) {
+    if (amode && acount < 32 && size >= 8192) {
       acount++;
-      LOGI(TAG, "alloc %u bytes (lr=%08x)", size, cpu->r[14]);
+      LOGI(TAG, "alloc %u bytes -> %08x (lr=%08x)", size, p, cpu->r[14]);
     }
   }
-  if (size == 0) size = 1;
-  {
-    gaddr p = gmem_alloc(g_guest_mem, size);
-    if (!p) {
-      static bool warned;
-      lc_errno_set(LC_ENOMEM);
-      if (!warned) {
-        warned = true;
-        LOGW(TAG, "malloc(%u) failed: guest heap exhausted", (unsigned)size);
-      }
-    }
-    return p;
-  }
+  return p;
 }
 
 static uint32_t lc_calloc(Cpu *cpu, uint32_t count, uint32_t size, uint32_t c, uint32_t d) {
@@ -1088,6 +1087,9 @@ static void trace_cmp(Cpu *c, const char *fn, gaddr a, gaddr b) {
   q_cstr(b, sb, sizeof sb);
   for (char *p = sa; *p; p++) if ((unsigned char)*p < 32 || (unsigned char)*p > 126) *p = '.';
   for (char *p = sb; *p; p++) if ((unsigned char)*p < 32 || (unsigned char)*p > 126) *p = '.';
+  /* The GL extension parser generates thousands of "GL_..." comparisons; do
+   * not let them consume the log budget. */
+  if (strncmp(sa, "GL_", 3) == 0 && strncmp(sb, "GL_", 3) == 0) return;
   LOGI(TAG, "%s(\"%s\", \"%s\")", fn, sa, sb);
   (void)c;
 }
@@ -1111,6 +1113,7 @@ static uint32_t lc_strncmp(Cpu *cpu, uint32_t a, uint32_t b, uint32_t n, uint32_
 }
 
 static uint32_t lc_strcasecmp(Cpu *cpu, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+  if (q_ptr(a, 1) && q_ptr(b, 1)) trace_cmp(cpu, "strcasecmp", a, b);
   (void)cpu;
   (void)c;
   (void)d;

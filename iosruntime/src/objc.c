@@ -739,3 +739,14 @@ void objc_print_stats(void) {
   LOGI(TAG, "classes: %d, live objects: %d", g_nclasses, g_nobjects);
 }
 
+
+/* Does `obj` (or a superclass) implement `sel`? Used by the UIKit input
+ * dispatcher to find the responder that handles a touch. */
+bool objc_responds(gaddr obj, gaddr sel) {
+  const char *name;
+  Resolved r;
+  if (!obj || !sel) return false;
+  name = objc_selector_name(sel);
+  if (!name) return false;
+  return lookup_dispatch(rd32(obj), name, &r);
+}

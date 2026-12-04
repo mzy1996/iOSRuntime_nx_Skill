@@ -86,6 +86,9 @@ uint32_t objc_msgSend_stret(Cpu *cpu, uint32_t ret, uint32_t recv, uint32_t sel,
 /** Synchronous method call from native code (runs the method to completion). */
 uint32_t objc_call(Cpu *cpu, gaddr recv, gaddr sel, int nargs, const uint32_t *args);
 
+/** True when `obj` or a superclass implements `sel` (no call is performed). */
+bool objc_responds(gaddr obj, gaddr sel);
+
 /** True when `cls` is (or derives from) `name`. */
 bool objc_is_kind_of(gaddr cls, const char *name);
 

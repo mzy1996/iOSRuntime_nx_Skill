@@ -93,7 +93,8 @@ int iosrt_run(const IosrtConfig *cfg) {
 
   if (!gmem_init(&g_iosrt.mem, g_iosrt.cfg.arena_size)) {
     LOGE("runtime", "cannot reserve the %u MiB guest arena", g_iosrt.cfg.arena_size >> 20);
-    plat_shutdown();
+
+  plat_shutdown();
     return -2;
   }
   extern GuestMem *g_guest_mem;
@@ -226,6 +227,15 @@ int iosrt_run(const IosrtConfig *cfg) {
        (unsigned long long)g_iosrt.cpu->insns);
 
   hle_print_stats();
+  if (getenv("ZI_DUMP_MEM") && g_iosrt.mem.arena) {
+    /* Heap dump for offline inspection of runtime-built structures. */
+    FILE *f = fopen(getenv("ZI_DUMP_MEM"), "wb");
+    if (f) {
+      gaddr base = 0x01000000u, len = 0x00200000u;
+      if (base + len <= g_iosrt.mem.size) fwrite(g_iosrt.mem.arena + base, 1, len, f);
+      fclose(f);
+    }
+  }
   objc_print_stats();
   iosrt_libc_atexit();
   plat_shutdown();
