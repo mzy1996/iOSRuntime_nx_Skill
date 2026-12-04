@@ -107,8 +107,8 @@ int iosrt_run(const IosrtConfig *cfg) {
     return -3;
   }
 
-  int w = g_iosrt.cfg.width ? g_iosrt.cfg.width : 768;
-  int h = g_iosrt.cfg.height ? g_iosrt.cfg.height : 1024;
+  int w = g_iosrt.cfg.width ? g_iosrt.cfg.width : 1024;
+  int h = g_iosrt.cfg.height ? g_iosrt.cfg.height : 768;
   if (!swgl_init(w, h)) LOGW("runtime", "software GL initialisation failed");
   /* Wire the software GL entry points into the import registry: the guest's
    * OpenGLES imports are dispatched through the same HLE thunks as everything
