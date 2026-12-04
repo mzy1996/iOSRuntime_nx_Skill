@@ -12,7 +12,9 @@ endif()
 
 set(IOSRT_INCLUDE_DIR "${IOSRT_ROOT}/iosruntime/include")
 set(IOSRT_SRC_DIR "${IOSRT_ROOT}/iosruntime/src")
-set(IOSRT_GAME_DIR "${IOSRT_ROOT}/game/zombieinfection")
+# Per-game layer. Override with -DIOSRT_GAME_DIR=<path> to build a game whose
+# repository lives outside this tree (see zombieInfection_nx).
+set(IOSRT_GAME_DIR "${IOSRT_ROOT}/game/zombieinfection" CACHE PATH "Directory with the per-game glue (main_*.c, hooks)")
 set(IOSRT_TEST_DIR "${IOSRT_ROOT}/tests")
 set(IOSRT_ASSET_DIR "${IOSRT_GAME_DIR}/assets")
 
