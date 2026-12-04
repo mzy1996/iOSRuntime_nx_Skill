@@ -537,6 +537,11 @@ void swgl_gl_orthof(float l, float r, float b, float t, float n, float f) {
 /* ------------------------------------------------------- viewport / scissor */
 void swgl_gl_viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
   if (w < 0 || h < 0) { swgl_set_error(GL_INVALID_VALUE); return; }
+  {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (trace) printf("swgl: glViewport(%d,%d,%d,%d)\n", x, y, w, h);
+  }
   g_gl.viewport[0] = x;
   g_gl.viewport[1] = y;
   g_gl.viewport[2] = w;

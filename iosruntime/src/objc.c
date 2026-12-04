@@ -570,11 +570,20 @@ uint32_t objc_msgSendSuper2(Cpu *cpu, uint32_t super_ptr, uint32_t sel, uint32_t
   return r.host_fn ? r.host_fn(cpu, self, sel, a2, a3) : 0;
 }
 
+/* True while a stret selector is dispatched to a host method: the method must
+ * write its struct return value to the buffer passed in r0 instead of r0..r3. */
+bool g_objc_stret_call = false;
+
 uint32_t objc_msgSend_stret(Cpu *cpu, uint32_t ret, uint32_t recv, uint32_t sel, uint32_t a2) {
   (void)ret;
   (void)a2;
   if (!recv) return 0;
   const char *selname = objc_selector_name(sel);
+  {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("ZI_TRACE_OBJC") ? 1 : 0;
+    if (trace) LOGD("objc", "-> (stret) -[%s %s] lr=%08x", objc_class_name(rd32(recv)), selname, cpu->r[14]);
+  }
   gaddr cls = rd32(recv);
   Resolved r;
   if (!lookup_dispatch(cls, selname, &r)) {
@@ -590,7 +599,12 @@ uint32_t objc_msgSend_stret(Cpu *cpu, uint32_t ret, uint32_t recv, uint32_t sel,
     cpu->tail_call = true;
     return 0;
   }
-  if (r.host_fn) return r.host_fn(cpu, recv, sel, cpu->r[3], 0);
+  if (r.host_fn) {
+    g_objc_stret_call = true;
+    uint32_t result = r.host_fn(cpu, recv, sel, cpu->r[3], 0);
+    g_objc_stret_call = false;
+    return result;
+  }
   return 0;
 }
 
@@ -693,6 +707,32 @@ void objc_set_class_list(const gaddr *classes, int count) {
     g_nclasses++;
   }
   LOGI(TAG, "%d classes from the image (%d known total)", g_nclass_table, g_nclasses);
+}
+
+/* ZI_DUMP_CLASS=<name>: print one guest class's method table (diagnostic). */
+void objc_dump_class_methods(const char *name) {
+  ObjcClassEntry *e = find_class_entry(name);
+  if (!e) {
+    LOGI(TAG, "class %s not registered", name);
+    return;
+  }
+  LOGI(TAG, "class %s cls=%08x ro=%08x instance=%u", e->name, e->cls, e->guest_ro,
+       e->instance_size);
+  gaddr cls = e->cls;
+  for (int guard = 0; cls && guard < 16; guard++) {
+    gaddr ro = rd32(cls + CLS_DATA) & ~3u;
+    gaddr list = rd32(ro + RO_METHODS);
+    uint32_t count = list ? rd32(list + 4) : 0;
+    uint32_t entsize = list ? (rd32(list) & 0xFFFCu) : 0;
+    if (list && entsize == 12 && count < 4096) {
+      for (uint32_t i = 0; i < count; i++) {
+        gaddr ent = list + 8 + i * 12;
+        const char *sel = guest_str(rd32(ent));
+        LOGI(TAG, "  -[%s %s] imp=%08x", e->name, sel ? sel : "?", rd32(ent + 8));
+      }
+    }
+    cls = rd32(cls + CLS_SUPER);
+  }
 }
 
 /* ------------------------------------------------------------------------- */

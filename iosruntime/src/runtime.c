@@ -36,6 +36,7 @@ void iosrt_config_defaults(IosrtConfig *cfg) {
   cfg->width = 0;
   cfg->height = 0;
   cfg->trace_boot = true;
+  cfg->present_rotate = 0;
 }
 
 static const MachoSection *find_section(const MachoImage *img, const char *name) {
@@ -164,6 +165,10 @@ int iosrt_run(const IosrtConfig *cfg) {
       list[i] = v;
     }
     objc_set_class_list(list, n);
+  }
+  if (getenv("ZI_DUMP_CLASS")) {
+    extern void objc_dump_class_methods(const char *name);
+    objc_dump_class_methods(getenv("ZI_DUMP_CLASS"));
   }
 
   iosrt_register_game_hooks(&g_iosrt.image);

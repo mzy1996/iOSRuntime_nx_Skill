@@ -243,11 +243,18 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
           uint32_t bits = c->vfp.u[i];
           uint32_t exp = (bits >> 23) & 0xFF;
           if (exp == 0xFF) {
+            /* A lane of a finite double is not a float: report the containing
+             * doubleword as well, so 0xFFFFFFF7 (the low half of ~1.0) is not
+             * mistaken for a NaN produced by the float path. */
+            uint32_t lo = c->vfp.u[i & ~1], hi = c->vfp.u[i | 1];
+            uint64_t dbits = (uint64_t)lo | ((uint64_t)hi << 32);
+            double dd;
+            memcpy(&dd, &dbits, sizeof dd);
             hits++;
-            LOGW("cpu", "NON-FINITE s%d = %08x at pc=%08x lr=%08x", i, bits, pc, c->r[14]);
+            LOGW("cpu", "NON-FINITE s%d = %08x at pc=%08x lr=%08x (d%d = %08x%08x, double %g)",
+                 i, bits, pc, c->r[14], i >> 1, hi, lo, dd);
             LOGW("cpu", "  regs r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x",
                  c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7]);
-            pc_history_dump();
             pc_history_dump();
             break;
           }
@@ -401,6 +408,46 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
         }
         LOGW("cpu", "WATCH_PC hit %d at pc=%08x lr=%08x cpsr=%08x r0=%08x r1=%08x r2=%08x r3=%08x",
              wcount, pc, c->r[14], c->cpsr, c->r[0], c->r[1], c->r[2], c->r[3]);
+        LOGW("cpu", "  r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x sp=%08x",
+             c->r[4], c->r[5], c->r[6], c->r[7], c->r[8], c->r[9], c->r[10], c->r[11], c->r[12],
+             c->r[13]);
+        {
+          /* ZI_WATCH_VFP: dump the VFP register file (as 64-bit D registers). */
+          static int vmode = -1;
+          if (vmode < 0) vmode = getenv("ZI_WATCH_VFP") ? 1 : 0;
+          if (vmode) {
+            for (int i = 0; i < 16; i++)
+              LOGW("cpu", "  d%-2d = %08x %08x", i, c->vfp.u[(i * 2 + 1) & 63],
+                   c->vfp.u[(i * 2) & 63]);
+          }
+        }
+        {
+          /* ZI_WATCH_STACK="off:bytes": dump guest memory at sp + off. */
+          static int smode2 = -2;
+          static long soff, slen;
+          if (smode2 == -2) {
+            smode2 = 0;
+            const char *e = getenv("ZI_WATCH_STACK");
+            if (e) {
+              soff = strtol(e, (char **)&e, 0);
+              if (*e == ':') e++;
+              slen = strtol(e, NULL, 0);
+              if (slen > 0 && slen <= 512) smode2 = 1;
+            }
+          }
+          if (smode2 && g_guest_mem) {
+            uint32_t base = c->r[13] + (uint32_t)soff;
+            for (long off = 0; off + 16 <= slen; off += 16) {
+              uint32_t a = base + (uint32_t)off;
+              if (a + 16 <= g_guest_mem->size)
+                LOGW("cpu", "  [sp%+ld] %08x: %08x %08x %08x %08x", soff + off, a,
+                     *(uint32_t *)(g_guest_mem->arena + a),
+                     *(uint32_t *)(g_guest_mem->arena + a + 4),
+                     *(uint32_t *)(g_guest_mem->arena + a + 8),
+                     *(uint32_t *)(g_guest_mem->arena + a + 12));
+            }
+          }
+        }
         {
           static int smode = -1;
           if (smode < 0) smode = getenv("ZI_WATCH_STR") ? 1 : 0;
@@ -1653,6 +1700,41 @@ void cpu_selftest(void) {
   bool ok3 = arm_exec(c, insn, 0x1000);
   LOGI("selftest", "vmul.f32 d6,d7,d5 -> %g %g", *(float *)&c->vfp.u[12], *(float *)&c->vfp.u[13]);
   LOGI("selftest", "accepted: %d %d %d", ok1, ok2, ok3);
+
+  /* VFP literal load: the literal is at pc + 8, like LDR.  A decoy word sits
+   * at pc + 4, so using the wrong base shows up as NaN instead of pi. */
+  {
+    uint32_t vldr = 0xED9F0B00u; /* vldr s0, [pc] */
+    uint32_t decoy = 0xEAFFFFEBu;
+    uint32_t lit = 0x40490FDBu;  /* pi */
+    memset(sb.arena + 0x1000, 0, 0x20);
+    memcpy(sb.arena + 0x1000, &vldr, 4);
+    memcpy(sb.arena + 0x1004, &decoy, 4);
+    memcpy(sb.arena + 0x1008, &lit, 4);
+    c->r[15] = 0x1000;
+    bool okv = arm_exec(c, vldr, 0x1000);
+    LOGI("selftest", "vldr s0,[pc] -> %g (expect 3.14159), ok=%d", *(float *)&c->vfp.u[0], okv);
+  }
+
+  /* VPUSH/VPOP must round-trip the full doubleword. */
+  {
+    uint32_t push = 0xED2D8B02u; /* vpush {d8} */
+    uint32_t pop = 0xECBD8B02u;  /* vpop {d8} */
+    const uint64_t want = 0x400921FB54442D18ull;
+    uint64_t before = c->vfp.d[8];
+    c->vfp.d[8] = want;
+    c->r[13] = 0x80000;
+    bool okp = arm_exec(c, push, 0x2000);
+    uint32_t mem0 = 0, mem1 = 0;
+    memcpy(&mem0, sb.arena + 0x7FFF8, 4);
+    memcpy(&mem1, sb.arena + 0x7FFFC, 4);
+    c->vfp.d[8] = 0;
+    bool okq = arm_exec(c, pop, 0x2000);
+    LOGI("selftest", "vpush/vpop d8 -> %016llx (expect %016llx), sp=%08x mem=%08x %08x ok=%d/%d",
+         (unsigned long long)c->vfp.d[8], (unsigned long long)want, c->r[13], mem0, mem1,
+         okp, okq);
+    c->vfp.d[8] = before;
+  }
 
   cpu_destroy(c);
   g_guest_mem = saved;

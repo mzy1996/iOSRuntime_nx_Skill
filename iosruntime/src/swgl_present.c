@@ -456,6 +456,12 @@ static bool format_is_packed_depth_stencil(GLenum f) {
 void swgl_gl_renderbuffer_storage(GLenum target, GLenum internalformat,
                                   GLsizei width, GLsizei height) {
   if (target != GL_RENDERBUFFER_OES) { swgl_set_error(GL_INVALID_ENUM); return; }
+  {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (trace) LOGI(TAG, "glRenderbufferStorageOES(%04x, fmt=%04x, %dx%d)", target, internalformat,
+                    width, height);
+  }
   SwglRbo *rb = swgl_rbo_get(g_gl.cur_rbo);
   if (!rb) { swgl_set_error(GL_INVALID_OPERATION); return; }
   if (width <= 0 || height <= 0 || width > SWGL_MAX_TEXTURE_SIZE ||
@@ -727,6 +733,51 @@ bool swgl_present(void) {
            (unsigned long long)g_gl.stats.draws, (unsigned long long)g_gl.stats.triangles,
            (unsigned long long)g_gl.stats.texture_uploads, nonblack, sampled);
     }
+  }
+  /* The iPad app renders into its native portrait drawable and lets the
+   * compositor rotate it into the interface orientation; do the same here so
+   * every platform backend receives an upright image. */
+  {
+    static int rotmode = -1;
+    if (rotmode < 0) {
+      const char *e = getenv("ZI_PRESENT_ROTATE");
+      rotmode = e ? atoi(e) : g_iosrt.cfg.present_rotate;
+      if (rotmode != 90 && rotmode != 180 && rotmode != 270) rotmode = 0;
+    }
+  if ((rotmode == 90 || rotmode == 180 || rotmode == 270) && w != h) {
+    static uint32_t *rot;
+    static size_t rot_cap;
+    size_t need = (size_t)w * (size_t)h;
+    if (rot_cap < need) {
+      free(rot);
+      rot = (uint32_t *)malloc(need * sizeof(uint32_t));
+      rot_cap = rot ? need : 0;
+    }
+    if (rot) {
+      int ow = rotmode == 180 ? w : h, oh = rotmode == 180 ? h : w;
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          uint32_t px = pixels[(size_t)y * (size_t)w + (size_t)x];
+          int dx, dy;
+          if (rotmode == 90) {         /* clockwise */
+            dx = h - 1 - y;
+            dy = x;
+          } else if (rotmode == 270) { /* counter-clockwise */
+            dx = y;
+            dy = w - 1 - x;
+          } else {                     /* 180 */
+            dx = w - 1 - x;
+            dy = h - 1 - y;
+          }
+          if (g_iosrt.cfg.present_flip) dy = oh - 1 - dy;
+          rot[(size_t)dy * (size_t)ow + (size_t)dx] = px;
+        }
+      }
+      pixels = rot;
+      w = ow;
+      h = oh;
+    }
+  }
   }
   plat_present_rgba(pixels, w, h);
   return true;

@@ -243,7 +243,10 @@ GLFN(i_glShadeModel) {
 }
 
 GLFN(i_glViewport) {
-  (void)cpu;
+  static int trace = -1;
+  if (trace < 0) trace = getenv("ZI_TRACE_GL") ? 1 : 0;
+  if (trace)
+    LOGI(TAG, "glViewport(%d,%d,%d,%d) lr=%08x", (int)a0, (int)a1, (int)a2, (int)a3, cpu->r[14]);
   swgl_gl_viewport((GLint)a0, (GLint)a1, (GLsizei)a2, (GLsizei)a3);
   return 0;
 }

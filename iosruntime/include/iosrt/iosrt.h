@@ -65,6 +65,8 @@ typedef struct IosrtConfig {
   const char *executable;   /**< Path of the Mach-O executable inside app_dir. */
   uint32_t arena_size;      /**< Bytes of guest address space to back. */
   int width, height;        /**< Presentation size (0 = platform default). */
+  int present_rotate;       /**< Clockwise rotation applied when presenting: 0, 90 or 270. */
+  bool present_flip;        /**< Flip vertically after rotating (bottom-up drawable). */
   bool trace_imports;       /**< Log every HLE import invocation. */
   bool trace_boot;          /**< Log loader/boot diagnostics. */
   uint64_t max_instructions;/**< Stop after N guest instructions (0 = none). */

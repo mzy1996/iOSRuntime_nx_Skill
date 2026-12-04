@@ -39,6 +39,7 @@ $sources = @(
     (Join-Path $root "iosruntime\src\mem.c"),
     (Join-Path $root "iosruntime\src\swgl_state.c"),
     (Join-Path $root "iosruntime\src\swgl_texture.c"),
+    (Join-Path $root "iosruntime\src\pvrtc.c"),
     (Join-Path $root "iosruntime\src\swgl_raster.c"),
     (Join-Path $root "iosruntime\src\swgl_present.c"),
     (Join-Path $root "iosruntime\src\swgl_imports.c"),

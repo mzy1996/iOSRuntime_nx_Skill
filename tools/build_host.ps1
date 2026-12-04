@@ -106,7 +106,7 @@ $buildFailed = $LASTEXITCODE -ne 0
 
 # --- report ----------------------------------------------------------------
 $artifacts = @()
-foreach ($name in @('smoke.exe', 'path_smoke.exe', 'zombieinfection_host.exe')) {
+foreach ($name in @('smoke.exe', 'path_smoke.exe', 'pvrtc_smoke.exe', 'zombieinfection_host.exe')) {
     $path = Join-Path $build $name
     if (Test-Path $path) {
         $size = (Get-Item $path).Length
@@ -132,4 +132,11 @@ if (Test-Path (Join-Path $build 'smoke.exe')) {
     Write-Host "smoke test:"
     Write-Host ("  & '{0}' --frames 3" -f (Join-Path $build 'smoke.exe'))
     Write-Host ("  frames: {0}" -f (Join-Path $build 'data\frames'))
+}
+
+if (Test-Path (Join-Path $build 'pvrtc_smoke.exe')) {
+    Write-Host ""
+    Write-Host "PVRTC decoder test:"
+    & (Join-Path $build 'pvrtc_smoke.exe')
+    if ($LASTEXITCODE -ne 0) { Fail "pvrtc_smoke failed ($LASTEXITCODE)" }
 }

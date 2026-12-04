@@ -61,6 +61,11 @@ void log_printf(IosrtLogLevel level, const char *tag, const char *fmt, ...) {
 static Cpu g_test_cpu;
 static gaddr g_arg_stack;
 
+/* cpu_arm.c owns these in the full runtime; the renderer test links only the
+ * GL modules, and the debug hooks in swgl_present.c reference them. */
+GuestMem *g_guest_mem = NULL;
+void pc_history_dump(void) {}
+
 /* cpu.c normally implements this; the test only needs the stack-argument
  * half for the HLE wrappers that take more than four arguments. */
 uint32_t cpu_arg(Cpu *cpu, int index) {
@@ -355,26 +360,49 @@ static void make_textures(void) {
 static gaddr g_pvrtc_addr;
 static GLsizei g_pvrtc_size;
 
-/* Synthesise a PVRTC 4bpp image: 4x4 blocks with smoothly varying colour A/B
- * (so bilinear block-colour interpolation is visible) plus some fully
- * modulated blocks (so the modulation bits are exercised). */
+/* Morton index of a word in a blocks_x x blocks_y grid (PVRTC storage order). */
+static uint32_t pvrtc_word_index(int blocks_x, int blocks_y, int bx, int by) {
+  int min_dim = blocks_x < blocks_y ? blocks_x : blocks_y;
+  int max_value = blocks_x < blocks_y ? by : bx;
+  uint32_t tw = 0, src = 1, dst = 1;
+  int shift = 0;
+  while (src < (uint32_t)min_dim) {
+    if ((uint32_t)by & src) tw |= dst;
+    if ((uint32_t)bx & src) tw |= dst << 1;
+    src <<= 1;
+    dst <<= 2;
+    shift++;
+  }
+  return tw | ((uint32_t)(max_value >> shift) << (2 * shift));
+}
+
+/* Synthesise a PVRTC 4bpp image: a smooth red/green gradient across the 8x8
+ * words with a fine checkerboard modulation, so both the block-colour
+ * interpolation and the modulation path are visible.  Words are written in
+ * Morton order, colour A is 5:5:4 in bits 1..14, colour B 5:5:5 in bits
+ * 16..30 and both opaque flags sit at bit 15 of their half. */
 static void make_pvrtc(void) {
   enum { W = 32, H = 32 };
   int bw = W / 4, bh = H / 4, blocks = bw * bh;
   uint8_t *data = (uint8_t *)calloc((size_t)blocks * 8, 1);
   for (int by = 0; by < bh; by++) {
     for (int bx = 0; bx < bw; bx++) {
-      uint8_t *p = data + ((size_t)by * bw + bx) * 8;
+      uint32_t idx = pvrtc_word_index(bw, bh, bx, by);
+      uint8_t *p = data + (size_t)idx * 8;
       int r = 2 + bx * 26 / (bw - 1);
       int g = 2 + by * 26 / (bh - 1);
-      int b = 4;
-      uint32_t ca = 0x8000u | ((uint32_t)r << 10) | ((uint32_t)g << 5) | (uint32_t)b;
-      uint32_t cb = 0x8000u | ((uint32_t)((r + 5) & 31) << 10) |
-                    ((uint32_t)((g + 5) & 31) << 5) | (uint32_t)((b + 12) & 31);
-      uint32_t col = ca | (cb << 16);
-      uint32_t mod = ((bx + by) % 5 == 0) ? 0xFFFFFFFFu : 0x00000000u;
+      int b4 = 4;
+      uint32_t ca14 = ((uint32_t)r << 9) | ((uint32_t)g << 4) | (uint32_t)b4;
+      uint32_t cb15 = ((uint32_t)((r + 5) & 31) << 10) |
+                      ((uint32_t)((g + 6) & 31) << 5) | (uint32_t)((b4 * 2 + 14) & 31);
+      uint32_t word1 = (ca14 << 1) | 0x8000u | (cb15 << 16) | 0x80000000u;
+      uint32_t mod = 0;
+      for (int i = 0; i < 16; i++) {
+        uint32_t code = ((i / 4 + i % 4) & 1) ? 3u : 0u;
+        mod |= code << (2 * i);
+      }
       memcpy(p, &mod, 4);
-      memcpy(p + 4, &col, 4);
+      memcpy(p + 4, &word1, 4);
     }
   }
   g_pvrtc_addr = gcopy(data, (size_t)blocks * 8);

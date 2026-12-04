@@ -107,7 +107,7 @@ executables, which cannot be executed at all.
 | `fnd.c` | NSString/NSArray/NSDictionary/NSData/NSNumber/NSDate/NSURL/NSBundle/NSFileManager/NSTimer/NSNotificationCenter/NSUserDefaults + CoreFoundation subset |
 | `uikit.c` | UIApplicationMain, nib emulation, UIView/UIWindow/UIApplication/UIViewController/UIScreen/UIDevice/UIColor/UIFont/UIImage/controls, EAGLContext/CAEAGLLayer, run loop |
 | `cg.c` | CoreGraphics bitmap contexts/images/affine transforms |
-| `swgl_*.c` | complete software OpenGL ES 1.1 (fixed pipeline, lighting, textures incl. PVRTC, FBOs, readpixels) |
+| `swgl_*.c`, `pvrtc.c` | complete software OpenGL ES 1.1 (fixed pipeline, lighting, textures, FBOs, readpixels); PVRTC 1.0 2/4bpp in Morton order incl. punch-through alpha |
 | `openal.c` | OpenAL 1.1 + software mixer → platform audio |
 | `libc.c` | Darwin libSystem: malloc/stdio/printf (`%@`, softfp varargs)/strings/file IO/stat/dirs/time/math/sockets(refused)/MD5 |
 | `cxx.c` | Darwin libstdc++ COW `std::string`, `std::list` nodes, red-black tree helpers, divdi3, guards, RTTI data |
@@ -136,8 +136,7 @@ docs/boot-trace.md       Unicorn prototype findings (boot sequence)
 docs/build.md            host + Switch build system
 iosruntime/include/      public headers
 iosruntime/src/          runtime implementation
-game/<name>/             per-game glue (the reference port lives in
-                         https://github.com/mzy1996/zombieInfection_nx)
+game/zombieinfection/    reference port glue
 tools/                   analyzer, boot tracer, build scripts
 tests/                   smoke tests + NRO validator
 cmake/ CMakeLists*.txt   host and Switch builds

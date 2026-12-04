@@ -19,6 +19,10 @@
 #include "iosrt/platform.h"
 #include "iosrt/gles.h"
 
+/* Defined in swgl_present.c; uikit.c only needs the drawable allocation. */
+extern void swgl_gl_renderbuffer_storage(GLenum target, GLenum internalformat, GLsizei width,
+                                         GLsizei height);
+
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -108,14 +112,41 @@ static uint32_t rect_bits(float v) {
 
 /* Guests pass CGRect by value: in registers r2..r3 + stack for 4 floats. */
 static HostRect arg_rect(Cpu *cpu, int first) {
+  /* CGRect is {x, y, w, h}: the first two words go in registers, the size on
+   * the stack.  (Getting this order wrong shifts every frame the guest sets.) */
   uint32_t w0 = cpu_arg(cpu, first), w1 = cpu_arg(cpu, first + 1);
   uint32_t w2 = cpu_arg(cpu, first + 2), w3 = cpu_arg(cpu, first + 3);
   HostRect r;
-  memcpy(&r.w, &w0, 4);
-  memcpy(&r.h, &w1, 4);
-  memcpy(&r.x, &w2, 4);
-  memcpy(&r.y, &w3, 4);
+  memcpy(&r.x, &w0, 4);
+  memcpy(&r.y, &w1, 4);
+  memcpy(&r.w, &w2, 4);
+  memcpy(&r.h, &w3, 4);
   return r;
+}
+
+/* CGRect returns go through objc_msgSend_stret: write to the hidden buffer
+ * when the caller used that convention, otherwise fill r0..r3. */
+extern bool g_objc_stret_call;
+static uint32_t return_rect(Cpu *c, HostRect r) {
+  {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (trace) LOGI("uikit", "return_rect(%g,%g,%g,%g) stret=%d", r.x, r.y, r.w, r.h,
+                    g_objc_stret_call ? 1 : 0);
+  }
+  if (g_objc_stret_call) {
+    gaddr buf = c->r[0];
+    if (buf && gmem_valid(g_guest_mem, buf, 16)) {
+      memcpy(g2h(g_guest_mem, buf), &r, 16);
+    }
+    c->r[0] = buf;
+    return buf;
+  }
+  c->r[0] = rect_bits(r.x);
+  c->r[1] = rect_bits(r.y);
+  c->r[2] = rect_bits(r.w);
+  c->r[3] = rect_bits(r.h);
+  return rect_bits(r.x);
 }
 
 static HostPoint arg_point(Cpu *cpu, int first) {
@@ -184,13 +215,7 @@ static uint32_t view_init_coder(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, 
 }
 static uint32_t view_frame(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
   (void)s; (void)a2; (void)a3;
-  HostRect r = VIEW(self)->frame;
-  /* Small structs are returned in r0..r3 (AAPCS): {x,y,w,h} as floats. */
-  c->r[0] = rect_bits(r.x);
-  c->r[1] = rect_bits(r.y);
-  c->r[2] = rect_bits(r.w);
-  c->r[3] = rect_bits(r.h);
-  return rect_bits(r.x);
+  return return_rect(c, VIEW(self)->frame);
 }
 static uint32_t view_set_frame(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
   (void)s; (void)a2; (void)a3;
@@ -202,15 +227,18 @@ static uint32_t view_bounds(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint
   HostRect r = VIEW(self)->frame;
   r.x = 0;
   r.y = 0;
-  c->r[0] = rect_bits(r.x);
-  c->r[1] = rect_bits(r.y);
-  c->r[2] = rect_bits(r.w);
-  c->r[3] = rect_bits(r.h);
   (void)s; (void)a2; (void)a3;
-  return rect_bits(r.x);
+  return return_rect(c, r);
 }
 static uint32_t view_set_bounds(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
   (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  HostRect r = arg_rect(c, 2);
+  {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (trace) LOGI("uikit", "setBounds(%g,%g,%g,%g)", r.x, r.y, r.w, r.h);
+  }
+  VIEW(self)->frame = r;
   return 0;
 }
 static uint32_t view_center(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
@@ -437,6 +465,30 @@ static uint32_t app_set_statusbar(Cpu *c, uint32_t self, uint32_t s, uint32_t hi
   ((HostApplication *)g2h(g_guest_mem, self ? self : g_app))->status_bar_hidden = hidden ? true : false;
   return 0;
 }
+
+/* The app's current interface orientation.  Info.plist allows only
+ * UIInterfaceOrientationLandscapeLeft (3) and LandscapeRight (4), and the
+ * initial orientation is landscape-left.  Returning 0 (unknown) made the
+ * splash-screen maths rotate the title art by 90 degrees. */
+static uint32_t g_interface_orientation = 3;
+
+static uint32_t app_get_orientation(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return g_interface_orientation;
+}
+static uint32_t app_set_orientation(Cpu *c, uint32_t self, uint32_t s, uint32_t orientation,
+                                    uint32_t anim) {
+  (void)c; (void)self; (void)s; (void)anim;
+  {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (trace) LOGI("uikit", "setStatusBarOrientation(%u)", orientation);
+  }
+  /* Info.plist allows only the two landscape orientations; UIKit coerces a
+   * portrait request to landscape instead of honouring it. */
+  if (orientation == 3 || orientation == 4) g_interface_orientation = orientation;
+  return 0;
+}
 static const ObjcMethod m_uiapplication[] = {
     {"delegate", app_delegate},
     {"setDelegate:", app_set_delegate},
@@ -444,9 +496,9 @@ static const ObjcMethod m_uiapplication[] = {
     {"window", app_key_window},
     {"setStatusBarHidden:animated:", app_set_statusbar},
     {"setStatusBarHidden:", app_set_statusbar},
-    {"setStatusBarOrientation:animated:", noop},
-    {"setStatusBarOrientation:", noop},
-    {"statusBarOrientation", ret_zero},
+    {"setStatusBarOrientation:animated:", app_set_orientation},
+    {"setStatusBarOrientation:", app_set_orientation},
+    {"statusBarOrientation", app_get_orientation},
     {"setStatusBarStyle:animated:", noop},
     {"openURL:", ret_true},
     {"canOpenURL:", ret_true},
@@ -533,7 +585,7 @@ static const ObjcMethod m_uiviewcontroller[] = {
     {"title", ret_zero},
     {"navigationController", ret_zero},
     {"tabBarController", ret_zero},
-    {"interfaceOrientation", ret_zero},
+    {"interfaceOrientation", app_get_orientation},
     {"setHidesBottomBarWhenPushed:", noop},
 };
 static const ObjcMethod m_uiviewcontroller_class[] = {{"alloc", vc_alloc}};
@@ -548,13 +600,8 @@ static uint32_t screen_main(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint3
   return g_screen;
 }
 static uint32_t screen_bounds(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
-  HostRect r = screen_rect();
-  c->r[0] = rect_bits(r.x);
-  c->r[1] = rect_bits(r.y);
-  c->r[2] = rect_bits(r.w);
-  c->r[3] = rect_bits(r.h);
   (void)self; (void)s; (void)a2; (void)a3;
-  return rect_bits(r.x);
+  return return_rect(c, screen_rect());
 }
 static uint32_t screen_scale(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
   (void)c; (void)self; (void)s; (void)a2; (void)a3;
@@ -582,7 +629,12 @@ static uint32_t device_string(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, ui
   return host_nsstring("");
 }
 static uint32_t device_int(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
-  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  (void)c; (void)self; (void)a2; (void)a3;
+  const char *sel = objc_selector_name(s);
+  /* UIUserInterfaceIdiomPad */
+  if (strcmp(sel, "userInterfaceIdiom") == 0) return 1;
+  /* UIDeviceOrientation shares 3/4 with the landscape interface orientations. */
+  if (strcmp(sel, "orientation") == 0) return g_interface_orientation;
   return 0;
 }
 static const ObjcMethod m_uidevice[] = {
@@ -911,14 +963,18 @@ static uint32_t eagl_current(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint
 }
 static uint32_t eagl_renderbuffer_storage(Cpu *c, uint32_t self, uint32_t s, uint32_t target,
                                           uint32_t drawable) {
-  (void)c; (void)self; (void)s; (void)target; (void)drawable;
-  /* Report the drawable size: the guest asks for the backing width/height. */
+  (void)c; (void)self; (void)s;
+  /* The real implementation gives the bound renderbuffer the drawable's
+   * backing size.  Without it GL_RENDERBUFFER_WIDTH/HEIGHT stay 0 and the
+   * guest builds its projection from a zero-sized viewport. */
   uint32_t w = (uint32_t)swgl_width(), h = (uint32_t)swgl_height();
-  if (g_guest_mem) {
-    /* glGetRenderbufferParameterivOES is answered by the GLES layer. */
+  {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("ZI_TRACE_GL") ? 1 : 0;
+    if (trace) LOGI(TAG, "renderbufferStorage: target=%04x drawable=%08x -> %ux%u", target, drawable, w, h);
   }
-  (void)w;
-  (void)h;
+  if (w && h) swgl_gl_renderbuffer_storage((GLenum)target, 0x8058u /* GL_RGBA8_OES */, (GLsizei)w,
+                               (GLsizei)h);
   return 1;
 }
 static uint32_t eagl_present(Cpu *c, uint32_t self, uint32_t s, uint32_t renderbuffer, uint32_t a3) {
@@ -982,19 +1038,30 @@ static HostTouch *touch_of(gaddr obj) {
   return obj ? (HostTouch *)g2h(g_guest_mem, obj) : NULL;
 }
 
+/* CGPoint (8 bytes) is returned through the stret buffer as well. */
+static uint32_t return_point(Cpu *c, float x, float y) {
+  if (g_objc_stret_call) {
+    gaddr buf = c->r[0];
+    if (buf && gmem_valid(g_guest_mem, buf, 8)) {
+      float pt[2] = {x, y};
+      memcpy(g2h(g_guest_mem, buf), pt, sizeof pt);
+    }
+    c->r[0] = buf;
+    return buf;
+  }
+  c->r[0] = rect_bits(x);
+  c->r[1] = rect_bits(y);
+  return 0;
+}
 static uint32_t touch_location(Cpu *c, uint32_t self, uint32_t sel, uint32_t view, uint32_t a3) {
   HostTouch *t = touch_of(self);
   (void)sel; (void)view; (void)a3;
-  c->r[0] = t ? rect_bits(t->x) : rect_bits(0.0f);
-  c->r[1] = t ? rect_bits(t->y) : rect_bits(0.0f);
-  return 0;
+  return return_point(c, t ? t->x : 0.0f, t ? t->y : 0.0f);
 }
 static uint32_t touch_previous(Cpu *c, uint32_t self, uint32_t sel, uint32_t view, uint32_t a3) {
   HostTouch *t = touch_of(self);
   (void)sel; (void)view; (void)a3;
-  c->r[0] = t ? rect_bits(t->px) : rect_bits(0.0f);
-  c->r[1] = t ? rect_bits(t->py) : rect_bits(0.0f);
-  return 0;
+  return return_point(c, t ? t->px : 0.0f, t ? t->py : 0.0f);
 }
 static uint32_t touch_phase(Cpu *c, uint32_t self, uint32_t sel, uint32_t a2, uint32_t a3) {
   HostTouch *t = touch_of(self);
@@ -1032,10 +1099,28 @@ static const ObjcMethod m_uievent[] = {
     {"touchesForView:", event_touches},
     {"touchesForWindow:", event_touches},
 };
+/* Fast enumeration over the single-item set: mirror the state layout the
+ * NSArray implementation uses, with itemsPtr pointing at the item slot. */
+extern gaddr host_enum_mutations(void);
+static uint32_t set_enumeration(Cpu *c, uint32_t self, uint32_t s, uint32_t state,
+                                uint32_t countp) {
+  (void)c; (void)s;
+  if (!self || !state) return 0;
+  HostSet *set = (HostSet *)g2h(g_guest_mem, self);
+  if (*(uint32_t *)g2h(g_guest_mem, state + 0) != 0) return 0; /* already visited */
+  uint32_t n = set->item ? 1 : 0;
+  *(uint32_t *)g2h(g_guest_mem, state + 0) = 1;
+  *(uint32_t *)g2h(g_guest_mem, state + 4) = self + 12; /* itemsPtr = &set->item */
+  *(uint32_t *)g2h(g_guest_mem, state + 8) = host_enum_mutations();
+  if (countp) *(uint32_t *)g2h(g_guest_mem, countp) = n;
+  return n;
+}
+
 static const ObjcMethod m_nsset[] = {
     {"anyObject", set_any},
     {"count", ret_one},
     {"allObjects", set_any},
+    {"countByEnumeratingWithState:objects:count:", set_enumeration},
 };
 
 static void ui_touch_init(void) {

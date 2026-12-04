@@ -136,8 +136,10 @@ void plat_present_rgba(const uint32_t *pixels, int w, int h) {
   }
   FILE *f = fopen(path, "wb");
   if (!f) return;
+  /* swgl_present hands over a top-down image (already rotated into the
+   * interface orientation), so write rows in memory order. */
   fprintf(f, "P6\n%d %d\n255\n", w, h);
-  for (int y = h - 1; y >= 0; y--) {
+  for (int y = 0; y < h; y++) {
     for (int x = 0; x < w; x++) {
       uint32_t p = pixels[y * w + x];
       unsigned char rgb[3] = {(unsigned char)(p & 0xFF), (unsigned char)((p >> 8) & 0xFF),

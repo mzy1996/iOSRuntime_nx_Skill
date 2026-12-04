@@ -62,6 +62,17 @@ if(IOSRT_BUILD_SMOKE)
   target_link_libraries(iosrt_path_smoke PRIVATE m)
   set_target_properties(iosrt_path_smoke PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+  # PVRTC decoder regression vectors (no platform code, no game data needed).
+  add_executable(iosrt_pvrtc_smoke
+    "${IOSRT_TEST_DIR}/pvrtc_smoke.c"
+    "${IOSRT_SRC_DIR}/pvrtc.c"
+  )
+  set_target_properties(iosrt_pvrtc_smoke PROPERTIES OUTPUT_NAME "pvrtc_smoke")
+  target_include_directories(iosrt_pvrtc_smoke PRIVATE "${IOSRT_INCLUDE_DIR}")
+  iosrt_set_common_flags(iosrt_pvrtc_smoke)
+  set_target_properties(iosrt_pvrtc_smoke PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
 
 if(IOSRT_BUILD_FULL AND IOSRT_GAME_MAIN_SOURCES)

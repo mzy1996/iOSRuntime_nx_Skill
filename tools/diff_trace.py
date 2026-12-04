@@ -192,14 +192,16 @@ def main():
     total = 0
     bad = 0
     hle = 0
+    applied = [0]
     for line in open(path, "r", encoding="utf-8", errors="replace"):
         if line.startswith("W "):
             f = line.split()
             addr = int(f[1], 16); val = int(f[2], 16); size = int(f[3])
             try:
                 uc.mem_write(addr, (val & ((1 << (size * 8)) - 1)).to_bytes(size, "little"))
-            except Exception:
-                pass
+                applied[0] += 1
+            except Exception as exc:
+                print("  W apply failed:", line[:40], exc)
             continue
         if line.startswith("H "):
             apply_hle(uc, files, line.split())
@@ -221,6 +223,11 @@ def main():
             uc.reg_write(reg, pre[i])
         uc.reg_write(UC_ARM_REG_PC, pc)
         uc.reg_write(UC_ARM_REG_CPSR, (pre_cpsr & 0xF0000020) | 0x13)
+        if pc == 0x0030fcc4 and total < 8:
+            try:
+                print("  dbg mem@1feef78c =", uc.mem_read(0x1feef78c, 8).hex(), "W applied:", applied[0])
+            except Exception as exc:
+                print("  dbg mem read failed:", exc)
         try:
             uc.emu_start(pc, 0, count=1)
         except Exception as exc:

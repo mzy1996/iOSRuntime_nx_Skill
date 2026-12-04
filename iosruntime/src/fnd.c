@@ -767,7 +767,60 @@ static uint32_t str_class_string(Cpu *c, uint32_t cls, uint32_t sel, uint32_t a2
   return s ? h2g(g_guest_mem, s) : 0;
 }
 
+/* -initWithUTF8String: / -initWithCString: mutate the freshly alloc'd receiver
+ * in place.  Without these the guest gets an empty string back, which silently
+ * breaks every path that parses engine configuration. */
+static gaddr str_store_cstr(uint32_t self, const char *src) {
+  HostString *dst = STR_SELF(self);
+  size_t n = strlen(src);
+  gaddr nb = gmem_alloc(g_guest_mem, (uint32_t)(n + 1));
+  if (!nb) return self;
+  memcpy(g2h(g_guest_mem, nb), src, n + 1);
+  if (dst->utf8) gmem_free(g_guest_mem, dst->utf8);
+  dst->utf8 = nb;
+  dst->length = 0;
+  for (size_t i = 0; i < n; i++)
+    if (((unsigned char)src[i] & 0xC0) != 0x80) dst->length++;
+  return self;
+}
+static uint32_t str_init_utf8(Cpu *c, uint32_t self, uint32_t s, uint32_t arg, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  if (!is_host_string(self)) return self;
+  const char *src = (const char *)g2h(g_guest_mem, arg);
+  return str_store_cstr(self, src ? src : "");
+}
+static uint32_t str_init_string(Cpu *c, uint32_t self, uint32_t s, uint32_t other, uint32_t a3) {
+  (void)c; (void)s; (void)a3;
+  if (!is_host_string(self)) return self;
+  uint32_t l;
+  const char *src = string_data(other, &l);
+  return str_store_cstr(self, src ? src : "");
+}
+/* -[NSString rangeOfString:options:] returns NSRange through the stret buffer
+ * that the caller passes in r0 (r1 is self for a stret call). */
+static uint32_t str_rangeof_opts_stret(Cpu *c, uint32_t self, uint32_t s, uint32_t needle,
+                                       uint32_t opts) {
+  (void)s; (void)opts;
+  gaddr out = c->r[0];
+  uint32_t l;
+  const char *src = string_data(self, &l);
+  const char *n = string_data(needle, &l);
+  const char *hit = strstr(src, n);
+  uint32_t loc = hit ? (uint32_t)(hit - src) : 0x7FFFFFFFu;
+  uint32_t len = hit ? (uint32_t)strlen(n) : 0;
+  if (out && out + 8 <= g_guest_mem->size) {
+    memcpy(g_guest_mem->arena + out, &loc, 4);
+    memcpy(g_guest_mem->arena + out + 4, &len, 4);
+  }
+  return out;
+}
+
 static const ObjcMethod m_nsstring[] = {
+    {"initWithUTF8String:", str_init_utf8},
+    {"initWithCString:", str_init_utf8},
+    {"initWithCString:encoding:", str_init_utf8},
+    {"initWithString:", str_init_string},
+    {"rangeOfString:options:", str_rangeof_opts_stret},
     {"length", str_length},
     {"UTF8String", str_utf8},
     {"cString", str_cstring},
@@ -951,15 +1004,26 @@ static uint32_t arr_joined(Cpu *c, uint32_t self, uint32_t s, uint32_t sep, uint
   return r ? h2g(g_guest_mem, r) : 0;
 }
 /* Fast enumeration: fill the state struct and return the whole array at once. */
+/* Stable guest word used as NSFastEnumerationState.mutationsPtr; it must not
+ * change while a loop runs. */
+gaddr host_enum_mutations(void) {
+  static gaddr ptr;
+  if (!ptr) {
+    ptr = gmem_alloc(g_guest_mem, 4);
+    if (ptr) *(uint32_t *)g2h(g_guest_mem, ptr) = 0;
+  }
+  return ptr;
+}
+/* NSFastEnumerationState is {state, itemsPtr, mutationsPtr, extra[5]} on this
+ * ABI: +0 state, +4 itemsPtr, +8 mutationsPtr, +12 extra. */
 static uint32_t arr_enumeration(Cpu *c, uint32_t self, uint32_t s, uint32_t state, uint32_t countp) {
   (void)c; (void)s;
   if (!self || !state) return 0;
   HostArray *a = SELF(HostArray, self);
-  if (*(uint32_t *)g2h(g_guest_mem, state + 4) != 0) return 0; /* already visited */
-  *(uint32_t *)g2h(g_guest_mem, state + 0) = 0;   /* mutationsPtr */
-  *(uint32_t *)g2h(g_guest_mem, state + 4) = 1;
-  *(uint32_t *)g2h(g_guest_mem, state + 8) = a->items;
-  *(uint32_t *)g2h(g_guest_mem, state + 12) = a->count;
+  if (*(uint32_t *)g2h(g_guest_mem, state + 0) != 0) return 0; /* already visited */
+  *(uint32_t *)g2h(g_guest_mem, state + 0) = 1;
+  *(uint32_t *)g2h(g_guest_mem, state + 4) = a->items;
+  *(uint32_t *)g2h(g_guest_mem, state + 8) = host_enum_mutations();
   if (countp) *(uint32_t *)g2h(g_guest_mem, countp) = a->count;
   return a->count;
 }

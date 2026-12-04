@@ -200,7 +200,7 @@ static bool vfp_two_reg(Cpu *c, uint32_t insn) {
 /* Load / store                                                               */
 /* ------------------------------------------------------------------------- */
 
-static bool vfp_load_store(Cpu *c, uint32_t insn) {
+static bool vfp_load_store(Cpu *c, uint32_t insn, gaddr pc) {
   bool p = (insn & (1u << 24)) != 0;
   bool u = (insn & (1u << 23)) != 0;
   bool d = (insn & (1u << 22)) != 0;
@@ -212,12 +212,17 @@ static bool vfp_load_store(Cpu *c, uint32_t insn) {
   uint32_t imm8 = insn & 0xFF;
 
   if (p && !w) { /* VLDR / VSTR */
-    uint32_t base = c->r[rn];
+    /* PC-relative literals use PC + 8, exactly like LDR.  Without this the
+     * load picks up the instruction word at pc + 4 (e.g. 0xEAFFFFEB) instead
+     * of the literal, which is how the projection matrix became NaN. */
+    uint32_t base = (rn == 15) ? pc + 8 : c->r[rn];
     gaddr addr = u ? base + imm8 * 4 : base - imm8 * 4;
     if (l) {
       if (is_double) {
+        /* Raw bits: converting the loaded pattern to a double numerically
+         * would turn 1.0 (0x3FF0...) into 4.6e18. */
         uint64_t lo = mem_r32(c, addr), hi = mem_r32(c, addr + 4);
-        set_dv(c, vd, (double)(lo | (hi << 32)));
+        c->vfp.d[vd & 31] = lo | (hi << 32);
       } else {
         c->vfp.u[(vd * 2) & 63] = mem_r32(c, addr);
       }
@@ -246,7 +251,7 @@ static bool vfp_load_store(Cpu *c, uint32_t insn) {
     if (l) {
       if (is_double) {
         uint64_t lo = mem_r32(c, addr), hi = mem_r32(c, addr + 4);
-        set_dv(c, reg, (double)(lo | (hi << 32)));
+        c->vfp.d[reg & 31] = lo | (hi << 32);
       } else {
         c->vfp.u[(reg * 2) & 63] = mem_r32(c, addr);
       }
@@ -327,7 +332,7 @@ bool vfp_exec(Cpu *c, uint32_t insn, gaddr pc) {
     return true;
   }
   /* VFP load/store: bits 27:25 = 110, bits 11:9 = 101 */
-  if ((insn & 0x0E000E00u) == 0x0C000A00u) return vfp_load_store(c, insn);
+  if ((insn & 0x0E000E00u) == 0x0C000A00u) return vfp_load_store(c, insn, pc);
   /* Everything else lives in 1110 .... 101x */
   if ((insn & 0x0F000E00u) != 0x0E000A00u) return false;
 

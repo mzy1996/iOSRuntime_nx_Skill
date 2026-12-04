@@ -9,6 +9,8 @@
  */
 #include "iosrt/swgl_internal.h"
 
+#include "iosrt/pvrtc.h"
+
 extern GuestMem *g_guest_mem;
 #include <stdlib.h>
 #include <stdio.h>
@@ -308,149 +310,6 @@ static void etc1_decode(const uint8_t *data, int data_size, int width, int heigh
   }
 }
 
-/* ------------------------------------------------------- PVRTC decompression
- * The format stores 4x4 (4bpp) or 8x4 (2bpp) pixel blocks as 64-bit words:
- * 32 modulation bits + two 16-bit colours (5:5:5 plus one alpha bit). Pixel
- * colours are bilinearly blended from the four nearest block colours, then
- * interpolated between colour A and B by the modulation value.
- *
- * This is a pragmatic decoder: it implements the block layout, colour
- * interpolation and modulation interpolation, but ignores the per-block
- * modulation-mode table. Output is visually coherent PVRTC imagery rather than
- * a bit-exact match; unknown formats are filled with magenta by the caller.
- */
-static void pvrtc_color(uint16_t c, float out[4]) {
-  int r = (c >> 10) & 31;
-  int g = (c >> 5) & 31;
-  int b = c & 31;
-  out[0] = exp5(r) * (1.0f / 255.0f);
-  out[1] = exp5(g) * (1.0f / 255.0f);
-  out[2] = exp5(b) * (1.0f / 255.0f);
-  /* PVRTC RGB formats carry no alpha; only the explicit RGBA formats use bit
-   * 15, and even there alpha 0 means fully transparent, which would make every
-   * textured draw invisible. Keep textures opaque unless a format asks
-   * otherwise (the caller overwrites this for RGBA formats). */
-  out[3] = 1.0f;
-}
-
-static void pvrtc_decode(const uint8_t *data, int data_size, int width, int height,
-                         bool two_bpp, uint32_t *out) {
-  const int bw = two_bpp ? 8 : 4;
-  const int bh = 4;
-  int blocks_x = (width + bw - 1) / bw;
-  int blocks_y = (height + bh - 1) / bh;
-  int block_count = blocks_x * blocks_y;
-  if (block_count <= 0) return;
-  if (data_size < block_count * 8) {
-    /* Truncated data: fill magenta so the problem is visible but harmless. */
-    for (int i = 0; i < width * height; i++) out[i] = swgl_pack_rgba(255, 0, 255, 255);
-    return;
-  }
-  float *ca = (float *)malloc((size_t)block_count * 4 * sizeof(float));
-  float *cb = (float *)malloc((size_t)block_count * 4 * sizeof(float));
-  uint32_t *mod = (uint32_t *)malloc((size_t)block_count * sizeof(uint32_t));
-  if (!ca || !cb || !mod) {
-    free(ca);
-    free(cb);
-    free(mod);
-    return;
-  }
-  for (int by = 0; by < blocks_y; by++) {
-    for (int bx = 0; bx < blocks_x; bx++) {
-      int idx = by * blocks_x + bx;
-      const uint8_t *p = data + (size_t)idx * 8;
-      uint32_t m = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
-                   ((uint32_t)p[3] << 24);
-      uint32_t c = (uint32_t)p[4] | ((uint32_t)p[5] << 8) | ((uint32_t)p[6] << 16) |
-                   ((uint32_t)p[7] << 24);
-      {
-        /* ZI_PVRTC_SWAP reads the block as colours first and modulation last,
-         * the ordering some PVRTC encoders emit. */
-        static int sw = -1;
-        if (sw < 0) sw = getenv("ZI_PVRTC_SWAP") ? 1 : 0;
-        if (sw) {
-          mod[idx] = c;
-          pvrtc_color((uint16_t)(m & 0xFFFF), &ca[idx * 4]);
-          pvrtc_color((uint16_t)(m >> 16), &cb[idx * 4]);
-        } else {
-          mod[idx] = m;
-          pvrtc_color((uint16_t)(c & 0xFFFF), &ca[idx * 4]);
-          pvrtc_color((uint16_t)(c >> 16), &cb[idx * 4]);
-        }
-      }
-    }
-  }
-
-  /* Bilinear block-colour interpolation weights: pixel centres are at
-   * (x+0.5, y+0.5), block centres at (bx*bw + bw/2 - 0.5, by*bh + bh/2 - 0.5). */
-  const float cx0 = (float)(bw / 2) - 0.5f;
-  const float cy0 = (float)(bh / 2) - 0.5f;
-  float *a = (float *)malloc(4 * sizeof(float));
-  float *b = (float *)malloc(4 * sizeof(float));
-  if (!a || !b) {
-    free(ca);
-    free(cb);
-    free(mod);
-    free(a);
-    free(b);
-    return;
-  }
-
-  for (int y = 0; y < height; y++) {
-    float fy = ((float)y + 0.5f - cy0) / (float)bh;
-    int y0 = (int)floorf(fy);
-    float ty = fy - (float)y0;
-    int ya = y0 < 0 ? 0 : (y0 >= blocks_y ? blocks_y - 1 : y0);
-    int yb = y0 + 1 < 0 ? 0 : (y0 + 1 >= blocks_y ? blocks_y - 1 : y0 + 1);
-    for (int x = 0; x < width; x++) {
-      float fx = ((float)x + 0.5f - cx0) / (float)bw;
-      int x0 = (int)floorf(fx);
-      float tx = fx - (float)x0;
-      int xa = x0 < 0 ? 0 : (x0 >= blocks_x ? blocks_x - 1 : x0);
-      int xb = x0 + 1 < 0 ? 0 : (x0 + 1 >= blocks_x ? blocks_x - 1 : x0 + 1);
-
-      int i00 = ya * blocks_x + xa;
-      int i10 = ya * blocks_x + xb;
-      int i01 = yb * blocks_x + xa;
-      int i11 = yb * blocks_x + xb;
-      float w00 = (1.0f - tx) * (1.0f - ty);
-      float w10 = tx * (1.0f - ty);
-      float w01 = (1.0f - tx) * ty;
-      float w11 = tx * ty;
-      for (int k = 0; k < 4; k++) {
-        a[k] = ca[i00 * 4 + k] * w00 + ca[i10 * 4 + k] * w10 +
-               ca[i01 * 4 + k] * w01 + ca[i11 * 4 + k] * w11;
-        b[k] = cb[i00 * 4 + k] * w00 + cb[i10 * 4 + k] * w10 +
-               cb[i01 * 4 + k] * w01 + cb[i11 * 4 + k] * w11;
-      }
-
-      int lx = x % bw;
-      int ly = y % bh;
-      int pidx = ly * bw + lx;
-      int bx = x / bw;
-      int by = y / bh;
-      uint32_t m = mod[by * blocks_x + bx];
-      float t;
-      if (two_bpp) {
-        t = ((m >> pidx) & 1u) ? 1.0f : 0.0f;
-      } else {
-        int v = (int)((m >> (pidx * 2)) & 3u);
-        t = (float)v * (1.0f / 3.0f);
-      }
-      out[(size_t)y * width + x] =
-          swgl_pack_rgba(swgl_clamp255((a[0] + (b[0] - a[0]) * t) * 255.0f),
-                         swgl_clamp255((a[1] + (b[1] - a[1]) * t) * 255.0f),
-                         swgl_clamp255((a[2] + (b[2] - a[2]) * t) * 255.0f),
-                         swgl_clamp255((a[3] + (b[3] - a[3]) * t) * 255.0f));
-    }
-  }
-  free(a);
-  free(b);
-  free(ca);
-  free(cb);
-  free(mod);
-}
-
 /* --------------------------------------------------------------- uploads */
 static void tex_image_finish(SwglTexture *t, int level) {
   texture_update_metadata(t);
@@ -562,23 +421,51 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
   }
   const uint8_t *src = data ? m->arena + data : NULL;
   bool two_bpp = false;
+  bool has_alpha = false;
   bool known = false;
   switch (format) {
     case GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG:
-    case GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG:
-    case GL_COMPRESSED_RGBA_PVRTC_4BPPV2_IMG:
       known = true;
-      two_bpp = false;
+      break;
+    case GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG:
+      known = true;
+      has_alpha = true;
       break;
     case GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG:
-    case GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG:
-    case GL_COMPRESSED_RGBA_PVRTC_2BPPV2_IMG:
       known = true;
       two_bpp = true;
+      break;
+    case GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG:
+      known = true;
+      two_bpp = true;
+      has_alpha = true;
       break;
     default: break;
   }
   if (known) {
+    {
+      /* ZI_DUMP_TEXRAW=<dir>: keep the raw compressed payload so it can be
+       * compared byte-for-byte against the same asset inside data.pack. */
+      static int rmode = -1, rdumped;
+      if (rmode < 0) rmode = getenv("ZI_DUMP_TEXRAW") ? 1 : 0;
+      if (rmode && src && level == 0 && rdumped < 16) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/raw_%d_id%u_%04x_%dx%d_%u.bin", getenv("ZI_DUMP_TEXRAW"),
+                 rdumped, t->id, format, width, height, image_size);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+          fwrite(src, 1, image_size, f);
+          fclose(f);
+        }
+        rdumped++;
+      }
+    }
+    if (!iosrt_pvrtc_decode(src, src ? (size_t)image_size : 0, width, height, two_bpp,
+                            has_alpha, t->level[level].pixels)) {
+      /* Truncated payload or a size PVRTC cannot represent. */
+      for (int i = 0; i < width * height; i++)
+        t->level[level].pixels[i] = swgl_pack_rgba(255, 0, 255, 255);
+    }
     {
       /* ZI_FLAT_TEX turns every decoded texture into a flat colour so the
        * sprite geometry can be judged independently of the texture data. */
@@ -590,30 +477,11 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
       }
     }
     {
-      /* ZI_DUMP_TEXRAW=<dir>: keep the raw compressed payload so it can be
-       * compared byte-for-byte against the same asset inside data.pack. */
-      static int rmode = -1, rdumped;
-      if (rmode < 0) rmode = getenv("ZI_DUMP_TEXRAW") ? 1 : 0;
-      if (rmode && src && level == 0 && rdumped < 4) {
-        char path[512];
-        snprintf(path, sizeof path, "%s/raw_%d_%04x_%dx%d_%u.bin", getenv("ZI_DUMP_TEXRAW"), rdumped,
-                 format, width, height, image_size);
-        FILE *f = fopen(path, "wb");
-        if (f) {
-          fwrite(src, 1, image_size, f);
-          fclose(f);
-        }
-        rdumped++;
-      }
-    }
-    pvrtc_decode(src, src ? image_size : 0, width, height, two_bpp,
-                 t->level[level].pixels);
-    {
       /* ZI_DUMP_TEX=<dir>: write the first few decoded level-0 textures as PPM
        * so the decoder output can be inspected offline. */
       static int mode = -1, dumped;
       if (mode < 0) mode = getenv("ZI_DUMP_TEX") ? 1 : 0;
-      if (mode && level == 0 && dumped < 4) {
+      if (mode && level == 0 && dumped < 16) {
         char path[512];
         snprintf(path, sizeof path, "%s/tex_%d_%dx%d.ppm", getenv("ZI_DUMP_TEX"), dumped, width,
                  height);
@@ -631,7 +499,7 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
         dumped++;
       }
     }
-  } else if (format == 0x8C00u /* GL_ETC1_RGB8_OES */) {
+  } else if (format == 0x8D64u /* GL_ETC1_RGB8_OES */) {
     etc1_decode(src, src ? image_size : 0, width, height, t->level[level].pixels);
   } else {
     for (int i = 0; i < width * height; i++)

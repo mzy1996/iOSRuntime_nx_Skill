@@ -1026,7 +1026,7 @@ static uint32_t lc_bzero(Cpu *cpu, uint32_t ptr, uint32_t len, uint32_t c, uint3
 
 
 /* ZI_WATCH_WRITE=<hex>: log HLE memory writes that touch that address. */
-static void trace_hle_write(const char *fn, gaddr dst, size_t n, gaddr src) {
+static void trace_hle_write(const char *fn, gaddr dst, size_t n, gaddr src, gaddr lr) {
   static gaddr waddr = 1;
   if (waddr == 1) {
     const char *e = getenv("ZI_WATCH_WRITE");
@@ -1034,8 +1034,8 @@ static void trace_hle_write(const char *fn, gaddr dst, size_t n, gaddr src) {
   }
   if (!waddr) return;
   if (waddr >= dst && waddr < dst + n)
-    LOGW(TAG, "HEL_WRITE %s dst=%08x len=%zu src=%08x hits watch (value %08x)", fn, dst, n, src,
-         q_rd32(waddr));
+    LOGW(TAG, "HEL_WRITE %s dst=%08x len=%zu src=%08x lr=%08x hits watch (value %08x)", fn, dst, n,
+         src, lr, q_rd32(waddr));
 }
 
 
@@ -1056,7 +1056,7 @@ static uint32_t lc_memcpy(Cpu *cpu, uint32_t dst, uint32_t src, uint32_t n, uint
   (void)d;
   if (!n) return dst;
   if (!q_ptr(dst, n) || !q_ptr(src, n)) return 0;
-  trace_hle_write("memcpy", dst, n, src);
+  trace_hle_write("memcpy", dst, n, src, cpu->r[14]);
   memcpy(g2h(g_guest_mem, dst), g2h(g_guest_mem, src), n);
   return dst;
 }
@@ -1075,7 +1075,7 @@ static uint32_t lc_memset(Cpu *cpu, uint32_t dst, uint32_t value, uint32_t n, ui
   (void)d;
   if (!n) return dst;
   if (!q_ptr(dst, n)) return 0;
-  trace_hle_write("memset", dst, n, 0);
+  trace_hle_write("memset", dst, n, 0, cpu->r[14]);
   memset(g2h(g_guest_mem, dst), (int)(value & 0xFF), n);
   return dst;
 }
@@ -1174,7 +1174,7 @@ static uint32_t lc_strcpy(Cpu *cpu, uint32_t dst, uint32_t src, uint32_t c, uint
   if (!q_ptr(dst, 1) || !q_ptr(src, 1)) return 0;
   n = q_strnlen(src, (size_t)-1);
   if (!q_ptr(src, n + 1) || !q_ptr(dst, n + 1)) return 0;
-  trace_hle_write("strcpy", dst, n + 1, src);
+  trace_hle_write("strcpy", dst, n + 1, src, cpu->r[14]);
   memcpy(g2h(g_guest_mem, dst), g2h(g_guest_mem, src), n + 1);
   return dst;
 }

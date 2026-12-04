@@ -19,13 +19,7 @@ implementation built on libnx:
   red-black trees, lists), CoreGraphics, MediaPlayer stubs,
 * SD-card asset loading, saves, logs.
 
-**Runtime + skill: <https://github.com/mzy1996/iOSRuntime_nx_Skill>**
-**Reference port (game layer): <https://github.com/mzy1996/zombieInfection_nx>**
-
-The game-specific layer lives in its own repository; this one is the reusable
-runtime. To build the reference port, clone
-<https://github.com/mzy1996/zombieInfection_nx> and copy its
-`game/zombieinfection/` into this tree (see that repository's README).
+**Repository (skill + runtime): <https://github.com/mzy1996/iOSRuntime_nx_Skill>**
 
 ## Status
 
