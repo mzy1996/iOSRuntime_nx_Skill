@@ -114,6 +114,28 @@ Both available archives (iPad 61,310,881 B and iPhone 58,853,960 B) start with
 repacked containers. A plain ZIP replacement proves the runtime is fine; the
 remaining dependency is a clean `data.pack`.
 
+## Engine verified without the archive
+
+With `data.pack` replaced by a valid (dummy) ZIP, or removed entirely, the
+engine now runs to the end of the frame budget with no faults:
+
+| scenario | instructions | GL calls | frames |
+|---|---|---|---|
+| real (encrypted) data.pack | 500,139 then crash | 0 | 0 |
+| dummy ZIP as data.pack | 1,463,342 | 94 (30 functions) | 167 |
+| data.pack removed | 598,984 | 94 (30 functions) | 32 |
+
+The GL calls include `glViewport`, `glClear`, `glClearColor`, `glMatrixMode`,
+`glLoadMatrixf`, `glBindFramebufferOES`, `glBindRenderbufferOES`,
+`glActiveTexture`, `glMaterialfv`, `glLightModelfv` - the fixed-function
+pipeline is being driven correctly by the guest. No draw calls happen because
+there is no geometry: the engine opens **only `data.pack`** (one `fopen` in the
+whole run), so every asset comes from it.
+
+The archive's magic `0x2b3a0b71` does not appear anywhere in the executable, so
+the game does not know that container format at all - it expects a ZIP. The
+copy shipped in this IPA has been replaced or encrypted by a repacker.
+
 ## Next blocker: the game data archive
 
 The engine now initialises (Irrlicht device, file IO, zlib) and loads
