@@ -15,6 +15,7 @@
 #include "cpu_internal.h"
 
 static void pc_sample_record(gaddr pc);
+gaddr g_last_pc;
 #include "iosrt/hle.h"
 #include "iosrt/platform.h"
 
@@ -131,6 +132,48 @@ void pc_history_dump(void) {
 
 static inline void report_fault(Cpu *c) {
   if (c->fault[0]) {
+    /* ZI_FAULT_DUMP: dump the object in r0 and its vtable for offline analysis. */
+    {
+      static int mode = -1;
+      if (mode < 0) mode = getenv("ZI_FAULT_DUMP") ? 1 : 0;
+      if (mode && g_guest_mem) {
+        uint32_t sl = c->r[10];
+        if (sl + 0x40 < g_guest_mem->size) {
+          uint32_t svt = *(uint32_t *)(g_guest_mem->arena + sl);
+          LOGE("cpu", "FAULT sl=%08x vtable=%08x", sl, svt);
+          for (int i = 0; i < 10; i++)
+            LOGE("cpu", "  sl+%02x = %08x", i * 4, *(uint32_t *)(g_guest_mem->arena + sl + i * 4));
+        }
+        {
+          uint32_t p0 = c->r[10];
+          if (p0 + 0x10 < g_guest_mem->size) {
+            uint32_t q = *(uint32_t *)(g_guest_mem->arena + p0 + 0xc);
+            if (q + 8 < g_guest_mem->size) {
+              uint32_t qvt = *(uint32_t *)(g_guest_mem->arena + q);
+              LOGE("cpu", "FAULT [sl+0xc]=%08x vtable=%08x", q, qvt);
+              if (qvt + 0x200 < g_guest_mem->size) {
+                LOGE("cpu", "  slot+0x158=%08x slot+0x10=%08x",
+                     *(uint32_t *)(g_guest_mem->arena + qvt + 0x158),
+                     *(uint32_t *)(g_guest_mem->arena + qvt + 0x10));
+              }
+            }
+          }
+        }
+        uint32_t obj = c->r[0];
+        if (obj + 0x40 < g_guest_mem->size) {
+          uint32_t vt = *(uint32_t *)(g_guest_mem->arena + obj);
+          LOGE("cpu", "FAULT obj=%08x vtable=%08x", obj, vt);
+          for (int i = 0; i < 12; i++)
+            LOGE("cpu", "  obj+%02x = %08x", i * 4,
+                 *(uint32_t *)(g_guest_mem->arena + obj + i * 4));
+          if (vt + 0x40 < g_guest_mem->size) {
+            for (int i = 0; i < 10; i++)
+              LOGE("cpu", "  vt+%02x = %08x", i * 4,
+                   *(uint32_t *)(g_guest_mem->arena + vt + i * 4));
+          }
+        }
+      }
+    }
     LOGE("cpu", "%s", c->fault);
     cpu_dump(c, "fault");
     pc_history_dump();
@@ -225,6 +268,7 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
         }
       }
     }
+    g_last_pc = pc;
     pc_history_record(c, pc);
     {
       static gaddr wp = 1; /* ZI_WATCH_PC=<hex>: log first hits of one address */
