@@ -193,6 +193,36 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
         }
       }
     }
+    /* ZI_WATCH_NAMES: scan guest memory for decrypted asset names. */
+    {
+      static int nmode = -1, hits;
+      static uint64_t next_scan;
+      if (nmode < 0) {
+        nmode = getenv("ZI_WATCH_NAMES") ? 1 : 0;
+        next_scan = 500000;
+      }
+      if (nmode && hits < 6 && pc) {
+        extern uint64_t g_global_insn_count;
+        if (g_global_insn_count >= next_scan) {
+          next_scan = g_global_insn_count + 500000;
+          if (g_guest_mem) {
+            const char *pat[2] = {".bsprite", "ZI_Strings"};
+            uint8_t *a = g_guest_mem->arena;
+            size_t n = g_guest_mem->size;
+            for (size_t off = 0x01000000; off + 16 < n; off += 4) {
+              for (int k = 0; k < 2; k++) {
+                size_t len = strlen(pat[k]);
+                if (a[off] == (uint8_t)pat[k][0] && memcmp(a + off, pat[k], len) == 0) {
+                  hits++;
+                  LOGW("cpu", "NAME HIT at %08zx: %s", off, pat[k]);
+                  k = 2;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
     pc_history_record(c, pc);
     /* ZI_WATCH_PK: periodically look for a decrypted ZIP signature in guest
      * memory. This proves whether the game decrypts data.pack before its ZIP
@@ -1064,6 +1094,7 @@ static gaddr g_step_enter;
 static char g_step_path[512];   /* optional: only start at this pc with a valid object */
 static bool g_step_armed;    /* waiting for the entry condition */
 static long g_step_count;
+static long g_step_max = 4000000;
 static bool g_step_open_done;
 
 static void step_trace_open(void) {
@@ -1078,6 +1109,7 @@ static void step_trace_open(void) {
   char *p2 = strchr(p1, ':');
   if (!p2) return;
   *p2++ = 0;
+  if (getenv("ZI_STEP_MAX")) g_step_max = strtol(getenv("ZI_STEP_MAX"), NULL, 0);
   g_step_lo = (gaddr)strtoul(buf, NULL, 0);
   g_step_hi = (gaddr)strtoul(p1, NULL, 0);
   char *p3 = strchr(p2, ':');
@@ -1134,6 +1166,7 @@ void step_trace_stores(gaddr addr, const void *data, size_t len) {
 
 void step_trace_store(gaddr addr, uint32_t value, int size) {
   if (!g_step_fp || g_step_armed) return;
+  if (g_step_count > g_step_max + 200000) return;
   fprintf(g_step_fp, "W %08x %08x %d\n", addr, value, size);
 }
 
@@ -1141,12 +1174,13 @@ void step_trace_hle(const char *name, uint32_t ret, uint32_t lr, uint32_t a0, ui
                     uint32_t a2, uint32_t a3) {
   if (!g_step_fp) return;
   if (lr < g_step_lo || lr >= g_step_hi) return;
+  if (g_step_count > g_step_max) return;
   fprintf(g_step_fp, "H %s %08x %08x %08x %08x %08x\n", name ? name : "?", ret, a0, a1, a2, a3);
 }
 
 static void step_trace_record(Cpu *c, gaddr pc, uint32_t insn, const uint32_t *pre, uint32_t pre_cpsr) {
   if (!g_step_fp || pc < g_step_lo || pc >= g_step_hi) return;
-  if (g_step_count++ > 4000000) return;
+  if (g_step_count++ > g_step_max) return;
   fprintf(g_step_fp, "%08x %08x", pc, insn);
   for (int i = 0; i < 13; i++) fprintf(g_step_fp, " %08x", pre[i]);
   fprintf(g_step_fp, " %08x %08x", pre[13], pre[14]);
