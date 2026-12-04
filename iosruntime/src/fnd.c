@@ -1731,8 +1731,36 @@ static Observer g_observers[MAX_OBSERVERS];
 static int g_nobservers;
 
 static void name_of(gaddr str, char *buf, size_t n) {
+  uint32_t len = 0;
+  const char *p;
   buf[0] = 0;
-  if (str) host_cstr(str, buf, n);
+  if (!str) return;
+  p = string_data(str, &len);
+  if (!p || !p[0]) {
+    /* Unknown string class: fall back to the NSConstantString layout
+     * { isa, flags, const char *text, unsigned length }. */
+    const uint8_t *base = g_guest_mem->arena;
+    uint32_t chars = *(uint32_t *)(base + str + 8);
+    uint32_t clen = *(uint32_t *)(base + str + 12);
+    if (chars && chars < g_guest_mem->size && clen < n) {
+      p = (const char *)(base + chars);
+      len = clen;
+      if (p[0] >= 32 && p[0] < 127) {
+        memcpy(buf, p, len);
+        buf[len] = 0;
+        return;
+      }
+    }
+    return;
+  }
+  if (!len && p) {
+    /* Some host strings carry no explicit length; use the NUL terminator. */
+    size_t l = strlen(p);
+    len = (uint32_t)(l > n - 1 ? n - 1 : l);
+  }
+  if (len > n - 1) len = (uint32_t)(n - 1);
+  memcpy(buf, p, len);
+  buf[len] = 0;
 }
 
 static uint32_t nc_add_observer(Cpu *c, uint32_t self, uint32_t sel, uint32_t observer,
@@ -1752,8 +1780,14 @@ static uint32_t nc_add_observer(Cpu *c, uint32_t self, uint32_t sel, uint32_t ob
     if (mode < 0) mode = getenv("ZI_TRACE_NOTIFY") ? 1 : 0;
     if (mode) {
       name_of(name, nm, sizeof nm);
-      LOGI(TAG, "addObserver %08x sel=%08x name=\"%s\" object=%08x", observer, selector,
-           name ? nm : "(any)", object);
+      {
+        const uint8_t *b = g_guest_mem->arena;
+        uint32_t w0 = name ? *(uint32_t *)(b + name) : 0;
+        uint32_t w1 = name ? *(uint32_t *)(b + name + 4) : 0;
+        uint32_t w2 = name ? *(uint32_t *)(b + name + 8) : 0;
+        LOGI(TAG, "addObserver %08x sel=%08x name=%08x [%08x %08x %08x] str=\"%s\" object=%08x",
+             observer, selector, name, w0, w1, w2, name ? nm : "(any)", object);
+      }
     }
   }
   return 0;
@@ -1761,6 +1795,7 @@ static uint32_t nc_add_observer(Cpu *c, uint32_t self, uint32_t sel, uint32_t ob
 
 /* Deliver a notification by name. `sender` (may be 0) filters per-object observers. */
 void host_post_notification(const char *name) {
+  int delivered = 0;
   if (!name || !g_cpu) return;
   for (int i = 0; i < g_nobservers; i++) {
     char nm[128];
@@ -1768,8 +1803,15 @@ void host_post_notification(const char *name) {
       name_of(g_observers[i].name, nm, sizeof nm);
       if (strcmp(nm, name) != 0) continue;
     }
-    if (g_observers[i].observer && g_observers[i].selector)
+    if (g_observers[i].observer && g_observers[i].selector) {
       objc_call(g_cpu, g_observers[i].observer, g_observers[i].selector, 0, NULL);
+      delivered++;
+    }
+  }
+  {
+    static int mode = -1;
+    if (mode < 0) mode = getenv("ZI_TRACE_NOTIFY") ? 1 : 0;
+    if (mode) LOGI(TAG, "post \"%s\" -> %d observer(s)", name, delivered);
   }
 }
 

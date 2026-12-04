@@ -67,9 +67,19 @@ static uint32_t movie_init(Cpu *c, uint32_t self, uint32_t s, uint32_t url, uint
   LOGI(TAG, "MPMoviePlayerController init: cutscene playback is stubbed (skipped)");
   return self;
 }
+static uint32_t movie_alloc(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  return objc_new_object(cls, 0);
+}
 static uint32_t movie_play(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
-  (void)c; (void)self; (void)s; (void)a2; (void)a3;
-  /* Cutscenes are skipped; the game polls isPlaying/isLoading and continues. */
+  (void)c; (void)s; (void)a2; (void)a3;
+  /* Movies are cosmetic: report the end of playback immediately so the game's
+   * cutscene code continues to the next screen. */
+  g_movie_player = self;
+  extern void host_post_notification(const char *name);
+  LOGI(TAG, "MPMoviePlayerController play: completing instantly (movie skipped)");
+  host_post_notification("MPMoviePlayerPlaybackDidFinishNotification");
+  host_post_notification("MPMoviePlayerContentPreloadDidFinishNotification");
   return 0;
 }
 static uint32_t movie_noop(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
@@ -93,7 +103,7 @@ static const ObjcMethod m_movie_player[] = {
     {"setContentURL:", movie_noop},
     {"isPreparedToPlay", ret1},
 };
-static const ObjcMethod m_movie_player_class[] = {{"alloc", ret0}};
+static const ObjcMethod m_movie_player_class[] = {{"alloc", movie_alloc}};
 
 static const ObjcMethod m_movie_viewcontroller[] = {
     {"initWithContentURL:", movie_init},
@@ -101,7 +111,7 @@ static const ObjcMethod m_movie_viewcontroller[] = {
     {"moviePlayer", movie_view},
     {"view", movie_view},
 };
-static const ObjcMethod m_movie_viewcontroller_class[] = {{"alloc", ret0}};
+static const ObjcMethod m_movie_viewcontroller_class[] = {{"alloc", movie_alloc}};
 
 static const ObjcMethod m_music_player[] = {
     {"play", movie_noop}, {"pause", movie_noop}, {"stop", movie_noop},

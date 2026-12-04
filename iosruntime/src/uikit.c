@@ -1156,6 +1156,20 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     LOGI(TAG, "sending applicationDidFinishLaunching: to delegate");
     uint32_t args[1] = {g_app};
     objc_call(c, g_delegate, sel, 1, args);
+    {
+      /* Diagnostic: ZI_CALL_AFTER_LAUNCH=<hex> enters a guest function right
+       * after the delegate returns, to test startup paths in isolation. */
+      static gaddr call_pc = 1;
+      if (call_pc == 1) {
+        const char *e = getenv("ZI_CALL_AFTER_LAUNCH");
+        call_pc = e ? (gaddr)strtoul(e, NULL, 0) : 0;
+      }
+      if (call_pc) {
+        LOGI(TAG, "calling guest %08x after launch", call_pc);
+        uint32_t r = cpu_call(c, call_pc, 0, NULL);
+        LOGI(TAG, "guest %08x returned %08x", call_pc, r);
+      }
+    }
   } else {
     LOGW(TAG, "no application delegate instantiated");
   }
@@ -1198,6 +1212,27 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
       prev_y = in.touch_y;
     }
     prev_touch = in.touch_active;
+    {
+      /* ZI_CALL_AT_FRAME=<frame>:<hex> enters a guest function once at a frame. */
+      static long call_frame = -2;
+      static gaddr call_addr;
+      if (call_frame == -2) {
+        const char *e = getenv("ZI_CALL_AT_FRAME");
+        if (e) {
+          call_frame = strtol(e, (char **)&e, 0);
+          if (*e == ':') e++;
+          call_addr = (gaddr)strtoul(e, NULL, 0);
+        } else {
+          call_frame = -1;
+        }
+      }
+      if (call_frame >= 0 && (long)frames == call_frame && call_addr) {
+        LOGI(TAG, "frame %ld: calling guest %08x", call_frame, call_addr);
+        uint32_t r = cpu_call(g_cpu, call_addr, 0, NULL);
+        LOGI(TAG, "guest %08x returned %08x", call_addr, r);
+        call_frame = -1;
+      }
+    }
     frames++;
     if (g_iosrt.cfg.max_frames && frames > (uint64_t)g_iosrt.cfg.max_frames) {
       LOGI(TAG, "frame budget reached (%llu), stopping", (unsigned long long)frames);
