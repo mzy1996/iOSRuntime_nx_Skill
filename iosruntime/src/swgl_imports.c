@@ -563,6 +563,14 @@ GLFN(i_glDrawArrays) {
 }
 
 GLFN(i_glDrawElements) {
+  {
+    /* Diagnostic: is texturing actually on when the guest draws? */
+    static int mode = -1, n;
+    if (mode < 0) mode = getenv("ZI_TRACE_DRAW") ? 1 : 0;
+    if (mode && n++ < 8)
+      LOGI(TAG, "draw mode=%04x count=%u tex2d=%d bound=%u", a0, a1,
+           (int)g_gl.tex_enabled[0], (unsigned)g_gl.bound_tex[0]);
+  }
   (void)cpu;
   swgl_draw_elements((GLenum)a0, (GLsizei)a1, (GLenum)a2, (gaddr)a3);
   return 0;

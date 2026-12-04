@@ -576,6 +576,16 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
   }
   if (known) {
     {
+      /* ZI_FLAT_TEX turns every decoded texture into a flat colour so the
+       * sprite geometry can be judged independently of the texture data. */
+      static int fmode = -1;
+      if (fmode < 0) fmode = getenv("ZI_FLAT_TEX") ? 1 : 0;
+      if (fmode) {
+        for (int i = 0; i < width * height; i++)
+          t->level[level].pixels[i] = swgl_pack_rgba(255, 0, 0, 255);
+      }
+    }
+    {
       /* ZI_DUMP_TEXRAW=<dir>: keep the raw compressed payload so it can be
        * compared byte-for-byte against the same asset inside data.pack. */
       static int rmode = -1, rdumped;
