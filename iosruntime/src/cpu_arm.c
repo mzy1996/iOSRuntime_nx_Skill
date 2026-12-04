@@ -399,8 +399,8 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
             }
           }
         }
-        LOGW("cpu", "WATCH_PC hit %d at pc=%08x lr=%08x r0=%08x r1=%08x r2=%08x r3=%08x", wcount, pc,
-             c->r[14], c->r[0], c->r[1], c->r[2], c->r[3]);
+        LOGW("cpu", "WATCH_PC hit %d at pc=%08x lr=%08x cpsr=%08x r0=%08x r1=%08x r2=%08x r3=%08x",
+             wcount, pc, c->r[14], c->cpsr, c->r[0], c->r[1], c->r[2], c->r[3]);
         {
           static int smode = -1;
           if (smode < 0) smode = getenv("ZI_WATCH_STR") ? 1 : 0;

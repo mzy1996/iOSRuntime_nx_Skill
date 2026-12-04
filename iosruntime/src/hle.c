@@ -238,7 +238,11 @@ void hle_invoke_hook(Cpu *cpu, HleFn fn, const char *name) {
     return;
   }
   cpu->r[0] = result;
-  cpu->r[15] = lr;
+  /* Returning is an interworking branch: the mode follows bit 0 of the return
+   * address. Without this an ARM caller that reached a Thumb function keeps
+   * CPSR.T set and executes its own code as Thumb. */
+  if (lr & 1) cpu->cpsr |= 0x20u; else cpu->cpsr &= ~0x20u;
+  cpu->r[15] = lr & ~1u;
 }
 
 /* ------------------------------------------------------------------------- */
