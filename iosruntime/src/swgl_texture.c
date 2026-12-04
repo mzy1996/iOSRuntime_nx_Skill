@@ -303,9 +303,21 @@ static void pvrtc_decode(const uint8_t *data, int data_size, int width, int heig
                    ((uint32_t)p[3] << 24);
       uint32_t c = (uint32_t)p[4] | ((uint32_t)p[5] << 8) | ((uint32_t)p[6] << 16) |
                    ((uint32_t)p[7] << 24);
-      mod[idx] = m;
-      pvrtc_color((uint16_t)(c & 0xFFFF), &ca[idx * 4]);
-      pvrtc_color((uint16_t)(c >> 16), &cb[idx * 4]);
+      {
+        /* ZI_PVRTC_SWAP reads the block as colours first and modulation last,
+         * the ordering some PVRTC encoders emit. */
+        static int sw = -1;
+        if (sw < 0) sw = getenv("ZI_PVRTC_SWAP") ? 1 : 0;
+        if (sw) {
+          mod[idx] = c;
+          pvrtc_color((uint16_t)(m & 0xFFFF), &ca[idx * 4]);
+          pvrtc_color((uint16_t)(m >> 16), &cb[idx * 4]);
+        } else {
+          mod[idx] = m;
+          pvrtc_color((uint16_t)(c & 0xFFFF), &ca[idx * 4]);
+          pvrtc_color((uint16_t)(c >> 16), &cb[idx * 4]);
+        }
+      }
     }
   }
 
