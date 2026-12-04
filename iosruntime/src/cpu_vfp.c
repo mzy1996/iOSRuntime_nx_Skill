@@ -309,6 +309,23 @@ static bool vfp_transfer(Cpu *c, uint32_t insn) {
 
 bool vfp_exec(Cpu *c, uint32_t insn, gaddr pc) {
   (void)pc;
+  /* VMOV (two ARM core registers <-> doubleword) shares the 1100 encoding
+   * space with VSTM/VLDM but uses 1011 in bits 11:8 and bit 4 set:
+   *   vmov d<D>, Rt, Rt2   (0x0C400B10)
+   *   vmov Rt, Rt2, d<D>   (0x0C500B10) */
+  if ((insn & 0x0FE00F10u) == 0x0C400B10u || (insn & 0x0FE00F10u) == 0x0C500B10u) {
+    int rt2 = (int)((insn >> 16) & 0xF);
+    int rt = (int)((insn >> 12) & 0xF);
+    int vm = (int)((insn & 0xF) | (((insn >> 5) & 1) << 4));
+    if ((insn & 0x0FE00F10u) == 0x0C400B10u) {
+      c->vfp.u[(vm * 2) & 63] = c->r[rt];
+      c->vfp.u[(vm * 2 + 1) & 63] = c->r[rt2];
+    } else {
+      c->r[rt] = c->vfp.u[(vm * 2) & 63];
+      c->r[rt2] = c->vfp.u[(vm * 2 + 1) & 63];
+    }
+    return true;
+  }
   /* VFP load/store: bits 27:25 = 110, bits 11:9 = 101 */
   if ((insn & 0x0E000E00u) == 0x0C000A00u) return vfp_load_store(c, insn);
   /* Everything else lives in 1110 .... 101x */

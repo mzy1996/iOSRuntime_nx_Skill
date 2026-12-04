@@ -56,6 +56,9 @@ Once `drawView:` ran, each new failure was a decoder gap. Fixed:
   the high nibble is part of the immediate).
 * `vcvt.{f32,f64}.{u32,u64}` use opc3 == 0100 (unsigned) as well as 1100.
 * `sxtab/sxtah/uxtab/uxtah` (extend-and-add).
+* `vmov dN, rX, rY` / `vmov rX, rY, dN` (two core registers <-> doubleword);
+  it shares the 1100 encoding space with VSTM/VLDM and was executed as one of
+  them, writing to a garbage address (the `0x40656c` fault in the GL driver).
 * The software GL entry points were never registered with the import registry
   (`swgl_imports()` was unused), so every `gl*` call was an unimplemented thunk.
   The runtime now registers all 104 of them at start-up.
@@ -91,6 +94,25 @@ failure is a semantic divergence, not a missing instruction.
 Conclusion: the shipped archive is an encrypted container that the game decrypts
 before the ZIP reader sees it, and our runtime is mis-executing that decryption
 (or the decrypted buffer is landing in the wrong place).
+
+## Experiments on the archive (route A continued)
+
+* `ZI_WATCH_PK=1` scans guest memory for `PK\x03\x04` while the game runs: **0
+  hits**, so the game never decrypts the archive into memory.
+* `CZipReader` embeds the constant `50 4B 03 04`; it reads 30 bytes from
+  `data.pack` and compares them with that signature.
+* Feeding a **valid ZIP** in place of `data.pack` removes the crash entirely:
+  the engine runs 1,463,342 instructions, dispatches 1,353 ObjC messages, calls
+  15,589 imports and presents **167 frames** (320x480 PPM, solid black because
+  the assets are missing). The engine side is therefore stable.
+* With the real archive the crash happens in irrlicht's non-ZIP failure path
+  (it destroys uninitialised `core::stringc` members).
+
+Conclusion: the engine opens `data.pack` with a ZIP reader and expects a ZIP.
+Both available archives (iPad 61,310,881 B and iPhone 58,853,960 B) start with
+`71 0b 3a 2b 3e 76 61 73` and contain no ZIP structure, so they are encrypted or
+repacked containers. A plain ZIP replacement proves the runtime is fine; the
+remaining dependency is a clean `data.pack`.
 
 ## Next blocker: the game data archive
 

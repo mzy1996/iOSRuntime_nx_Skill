@@ -167,6 +167,38 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
     if (c->halted) return CPU_STOP_HALT;
 
     pc_history_record(c, pc);
+    /* ZI_WATCH_PK: periodically look for a decrypted ZIP signature in guest
+     * memory. This proves whether the game decrypts data.pack before its ZIP
+     * reader sees it, and where the result lands. */
+    {
+      static int wmode = -1;
+      static uint64_t next_scan;
+      static int hits;
+      if (wmode < 0) {
+        wmode = getenv("ZI_WATCH_PK") ? 1 : 0;
+        next_scan = 200000;
+      }
+      if (wmode && hits < 8 && pc != 0) {
+        extern uint64_t g_global_insn_count;
+        if (g_global_insn_count >= next_scan) {
+          next_scan = g_global_insn_count + 100000;
+          if (g_guest_mem) {
+            const uint8_t sig[4] = {0x50, 0x4B, 0x03, 0x04};
+            uint8_t *a = g_guest_mem->arena;
+            size_t n = g_guest_mem->size;
+            for (size_t off = 0x01000000; off + 4 < n; off += 4) {
+              if (a[off] == sig[0] && memcmp(a + off, sig, 4) == 0) {
+                hits++;
+                LOGW("cpu", "PK signature at %08zx (insn %llu): %02x %02x %02x %02x %02x %02x %02x %02x",
+                     off, (unsigned long long)g_global_insn_count, a[off], a[off + 1], a[off + 2],
+                     a[off + 3], a[off + 4], a[off + 5], a[off + 6], a[off + 7]);
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
     bool ok;
     if (c->cpsr & CPSR_T) {
       ok = thumb_step(c);
