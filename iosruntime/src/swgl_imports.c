@@ -346,7 +346,23 @@ GLFN(i_glLoadMatrixf) {
       }
     }
   }
-  swgl_gl_load_matrixf(fp(a0, 16));
+  {
+    /* ZI_SKIP_NAN_PROJ: keep the previous projection when the guest hands us a
+     * non-finite one (its camera maths degenerates). */
+    static int skipmode = -1;
+    const float *m = fp(a0, 16);
+    int bad = 0;
+    for (int i = 0; i < 16; i++) {
+      float v = m[i];
+      if (!(v == v) || v > 1e30f || v < -1e30f) { bad = 1; break; }
+    }
+    if (skipmode < 0) skipmode = getenv("ZI_SKIP_NAN_PROJ") ? 1 : 0;
+    if (skipmode && bad && g_gl.matrix_mode == GL_PROJECTION) {
+      LOGW(TAG, "skipping non-finite projection (keeping the previous one)");
+      return 0;
+    }
+    swgl_gl_load_matrixf(m);
+  }
   return 0;
 }
 
