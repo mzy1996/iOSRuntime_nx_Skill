@@ -10,6 +10,7 @@
 #include "iosrt/swgl_internal.h"
 
 #include <stdlib.h>
+#include <stdio.h>
 
 #define TAG "swgl"
 
@@ -508,6 +509,29 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
   if (known) {
     pvrtc_decode(src, src ? image_size : 0, width, height, two_bpp,
                  t->level[level].pixels);
+    {
+      /* ZI_DUMP_TEX=<dir>: write the first few decoded level-0 textures as PPM
+       * so the decoder output can be inspected offline. */
+      static int mode = -1, dumped;
+      if (mode < 0) mode = getenv("ZI_DUMP_TEX") ? 1 : 0;
+      if (mode && level == 0 && dumped < 4) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/tex_%d_%dx%d.ppm", getenv("ZI_DUMP_TEX"), dumped, width,
+                 height);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+          fprintf(f, "P6\n%d %d\n255\n", width, height);
+          for (int i = 0; i < width * height; i++) {
+            uint32_t px = t->level[level].pixels[i];
+            unsigned char rgb[3] = {(unsigned char)(px & 0xFF), (unsigned char)((px >> 8) & 0xFF),
+                                    (unsigned char)((px >> 16) & 0xFF)};
+            fwrite(rgb, 1, 3, f);
+          }
+          fclose(f);
+        }
+        dumped++;
+      }
+    }
   } else {
     for (int i = 0; i < width * height; i++)
       t->level[level].pixels[i] = swgl_pack_rgba(255, 0, 255, 255);
