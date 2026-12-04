@@ -142,21 +142,21 @@ static bool thumb1_exec(Cpu *c, uint16_t hw, gaddr pc) {
         rm = (hw >> 3) & 0xF;
         switch (op) {
           case 0: /* ADD */
-            c->r[rd] += (rm == 15 ? pc + 4 : c->r[rm]);
+            c->r[rd] += (rm == 15 ? ((pc + 4) & ~3u) : c->r[rm]);
             if (rd == 15) cpu_write_pc(c, c->r[15]);
             return true;
           case 1: { /* CMP */
-            uint32_t b = (rm == 15 ? pc + 4 : c->r[rm]);
+            uint32_t b = (rm == 15 ? ((pc + 4) & ~3u) : c->r[rm]);
             uint32_t r = c->r[rd] - b;
             set_nzcv(c, r, c->r[rd] >= b, (((c->r[rd] ^ b) & (c->r[rd] ^ r)) >> 31) & 1);
             return true;
           }
           case 2: /* MOV */
-            c->r[rd] = (rm == 15 ? pc + 4 : c->r[rm]);
+            c->r[rd] = (rm == 15 ? ((pc + 4) & ~3u) : c->r[rm]);
             if (rd == 15) cpu_write_pc(c, c->r[15]);
             return true;
           default: { /* BX / BLX */
-            uint32_t target = (rm == 15 ? pc + 4 : c->r[rm]);
+            uint32_t target = (rm == 15 ? ((pc + 4) & ~3u) : c->r[rm]);
             if (hw & 0x80) c->r[14] = (pc + 2) | 1;
             if (target & 1) c->cpsr |= CPSR_T; else c->cpsr &= ~CPSR_T;
             c->r[15] = target & ~1u;

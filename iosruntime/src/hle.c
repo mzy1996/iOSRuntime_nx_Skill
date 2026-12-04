@@ -27,7 +27,7 @@
 #define TAG "hle"
 #define MAX_IMPORTS 4096
 #define MAX_THUNKS 8192
-#define MAX_HOOKS 512
+#define MAX_HOOKS 4096
 #define NAME_TABLE_SIZE 8192
 
 typedef enum ImportKind {
