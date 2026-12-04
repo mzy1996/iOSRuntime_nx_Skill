@@ -1398,3 +1398,62 @@ void cpu_selftest(void) {
   g_guest_mem = saved;
   free(sb.arena);
 }
+
+/* ------------------------------------------------------------------ */
+/* Per-instruction fuzz harness (ZI_INSN_FUZZ=in:out)                  */
+/* ------------------------------------------------------------------ */
+
+/* Reads "word r0 r1 ... r12 sp lr cpsr" lines, executes each instruction on a
+ * sandbox CPU and writes the resulting register file. tools/insn_fuzz.py
+ * replays the same cases on Unicorn and compares, so every instruction form
+ * the game uses is validated individually. */
+void cpu_fuzz_run(const char *in_path, const char *out_path) {
+  static GuestMem sb;
+  memset(&sb, 0, sizeof sb);
+  sb.size = 1u << 20;
+  sb.arena = (uint8_t *)calloc(1, sb.size);
+  if (!sb.arena) return;
+  GuestMem *saved = g_guest_mem;
+  g_guest_mem = &sb;
+  Cpu *c = cpu_create();
+  FILE *in = fopen(in_path, "r");
+  FILE *out = fopen(out_path, "w");
+  if (!c || !in || !out) {
+    if (in) fclose(in);
+    if (out) fclose(out);
+    g_guest_mem = saved;
+    free(sb.arena);
+    return;
+  }
+  char line[512];
+  int cases = 0;
+  while (fgets(line, sizeof line, in)) {
+    unsigned word = 0, regs[17];
+    if (sscanf(line, "%x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x", &word, &regs[0],
+               &regs[1], &regs[2], &regs[3], &regs[4], &regs[5], &regs[6], &regs[7], &regs[8],
+               &regs[9], &regs[10], &regs[11], &regs[12], &regs[13], &regs[14], &regs[15],
+               &regs[16]) != 18)
+      continue;
+    memset(sb.arena, 0, 0x3000);
+    for (int i = 0; i < 16; i++) c->r[i] = regs[i];
+    c->cpsr = regs[16];
+    c->fault[0] = 0;
+    memcpy(sb.arena + 0x1000, &word, 4);
+    c->r[15] = 0x1000;
+    bool ok = arm_exec(c, word, 0x1000);
+    if (!ok) {
+      fprintf(out, "%08x FAULT\n", word);
+    } else {
+      fprintf(out, "%08x", word);
+      for (int i = 0; i < 13; i++) fprintf(out, " %08x", c->r[i]);
+      fprintf(out, " %08x %08x %08x %08x\n", c->r[13], c->r[14], c->r[15], c->cpsr);
+    }
+    cases++;
+  }
+  fclose(in);
+  fclose(out);
+  LOGI("fuzz", "%d instructions executed", cases);
+  cpu_destroy(c);
+  g_guest_mem = saved;
+  free(sb.arena);
+}

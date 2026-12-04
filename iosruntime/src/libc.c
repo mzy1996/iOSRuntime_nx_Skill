@@ -1077,11 +1077,27 @@ static int32_t lc_strcmp_n(gaddr a, gaddr b, size_t maxlen, bool fold) {
   return 0;
 }
 
+
+/* ZI_TRACE_CMP: log the strings passed to strcmp/strncmp (asset lookups). */
+static void trace_cmp(Cpu *c, const char *fn, gaddr a, gaddr b) {
+  static int mode = -1, count;
+  if (mode < 0) mode = getenv("ZI_TRACE_CMP") ? 1 : 0;
+  if (!mode || count++ > 6000) return;
+  char sa[96], sb[96];
+  q_cstr(a, sa, sizeof sa);
+  q_cstr(b, sb, sizeof sb);
+  for (char *p = sa; *p; p++) if ((unsigned char)*p < 32 || (unsigned char)*p > 126) *p = '.';
+  for (char *p = sb; *p; p++) if ((unsigned char)*p < 32 || (unsigned char)*p > 126) *p = '.';
+  LOGI(TAG, "%s(\"%s\", \"%s\")", fn, sa, sb);
+  (void)c;
+}
+
 static uint32_t lc_strcmp(Cpu *cpu, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
   (void)cpu;
   (void)c;
   (void)d;
   if (!q_ptr(a, 1) || !q_ptr(b, 1)) return 0;
+  trace_cmp(cpu, "strcmp", a, b);
   return (uint32_t)lc_strcmp_n(a, b, (size_t)-1, false);
 }
 
@@ -1090,6 +1106,7 @@ static uint32_t lc_strncmp(Cpu *cpu, uint32_t a, uint32_t b, uint32_t n, uint32_
   (void)d;
   if (!n) return 0;
   if (!q_ptr(a, 1) || !q_ptr(b, 1)) return 0;
+  trace_cmp(cpu, "strncmp", a, b);
   return (uint32_t)lc_strcmp_n(a, b, n, false);
 }
 

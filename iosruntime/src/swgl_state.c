@@ -1114,9 +1114,26 @@ void swgl_gl_buffer_subdata(GLenum target, size_t offset, size_t size, gaddr dat
 static const char *vendor_string = "iOSRuntime_nx";
 static const char *renderer_string = "iOSRuntime_nx software rasterizer";
 static const char *version_string = "OpenGL ES-CM 1.1";
+/* The extension set an iPhone/iPad PowerVR SGX535 reported to iOS 3.2 apps.
+ * Irrlicht's GLES driver selects its texture and buffer paths from this list,
+ * so it must look like a real device rather than a minimal implementation. */
 static const char *extensions_string =
-    "GL_OES_framebuffer_object GL_OES_fixed_point "
-    "GL_IMG_texture_compression_pvrtc";
+    "GL_OES_blend_equation_separate GL_OES_blend_func_separate "
+    "GL_OES_blend_subtract GL_OES_byte_coordinates "
+    "GL_OES_compressed_paletted_texture GL_OES_depth_texture "
+    "GL_OES_draw_texture GL_OES_element_index_uint "
+    "GL_OES_extended_matrix_palette GL_OES_fbo_render_mipmap "
+    "GL_OES_fixed_point GL_OES_framebuffer_object GL_OES_mapbuffer "
+    "GL_OES_matrix_get GL_OES_matrix_palette GL_OES_packed_depth_stencil "
+    "GL_OES_point_size_array GL_OES_point_sprite GL_OES_read_format "
+    "GL_OES_rgb8_rgba8 GL_OES_single_precision GL_OES_stencil_wrap "
+    "GL_OES_texture_cube_map GL_OES_texture_env_crossbar "
+    "GL_OES_texture_mirrored_repeat GL_OES_texture_npot "
+    "GL_EXT_blend_minmax GL_EXT_multi_draw_arrays "
+    "GL_EXT_texture_filter_anisotropic GL_EXT_texture_lod_bias "
+    "GL_IMG_read_format GL_IMG_texture_compression_pvrtc "
+    "GL_IMG_texture_format_BGRA8888 GL_APPLE_texture_2D_limited_npot "
+    "GL_APPLE_texture_format_BGRA8888 GL_APPLE_framebuffer_multisample";
 
 /* Fallback storage for GL query strings when the guest heap cannot serve
  * them (or before it is initialised). GL requires the returned pointers to

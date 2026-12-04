@@ -67,6 +67,11 @@ static gaddr build_argv(GuestMem *mem, gaddr sp, int argc, char **argv) {
 }
 
 int iosrt_run(const IosrtConfig *cfg) {
+  if (getenv("ZI_FUZZ_IN") && getenv("ZI_FUZZ_OUT")) {
+    extern void cpu_fuzz_run(const char *in_path, const char *out_path);
+    cpu_fuzz_run(getenv("ZI_FUZZ_IN"), getenv("ZI_FUZZ_OUT"));
+    return 0;
+  }
   if (getenv("ZI_SELFTEST")) {
     extern void cpu_selftest(void);
     cpu_selftest();
