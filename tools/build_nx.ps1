@@ -27,7 +27,11 @@
 param(
     [switch]$Clean,
     [switch]$Smoke,
-    [switch]$Debug
+    [switch]$Debug,
+    # Directory holding the per-game layer (main_*.c, platform_hooks.c). Defaults
+    # to <repo>/game/zombieinfection; pass another path to build a game whose
+    # repository lives outside this tree.
+    [string]$GameDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,6 +101,9 @@ $configureArgs = @(
 if ($Debug) { $configureArgs += '-DIOSRT_NX_CONSOLE=ON' } else { $configureArgs += '-DIOSRT_NX_CONSOLE=OFF' }
 if ($Smoke) { $configureArgs += '-DIOSRT_BUILD_FULL=OFF' } else { $configureArgs += '-DIOSRT_BUILD_FULL=ON' }
 
+if ($GameDir) {
+    $configureArgs += "-DIOSRT_GAME_DIR=$(ConvertTo-MsysPath (Resolve-Path $GameDir).Path)"
+}
 Write-Host "== configure ($config) =="
 Write-Host "cmake $($configureArgs -join ' ')"
 & $cmake @configureArgs
