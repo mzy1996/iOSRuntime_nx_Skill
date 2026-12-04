@@ -993,6 +993,13 @@ static uint32_t lc_free(Cpu *cpu, uint32_t ptr, uint32_t b, uint32_t c, uint32_t
   (void)c;
   (void)d;
   if (!ptr || !g_guest_mem) return 0;
+  {
+    /* ZI_NO_FREE: leak instead of freeing, to tell use-after-free bugs from
+     * ownership bugs in the guest's own allocator. */
+    static int mode = -1;
+    if (mode < 0) mode = getenv("ZI_NO_FREE") ? 1 : 0;
+    if (mode) return 0;
+  }
   if (!in_guest_heap(ptr)) {
     static bool warned;
     if (!warned) {
