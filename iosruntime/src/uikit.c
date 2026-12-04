@@ -717,6 +717,15 @@ static uint32_t label_init(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint3
 }
 static uint32_t label_set_text(Cpu *c, uint32_t self, uint32_t s, uint32_t text, uint32_t a3) {
   (void)c; (void)s; (void)a3;
+  {
+    static int mode = -1;
+    if (mode < 0) mode = getenv("ZI_TRACE_UI") ? 1 : 0;
+    if (mode && text) {
+      char buf[256];
+      host_cstr(text, buf, sizeof buf);
+      LOGI("ui", "label/button text: \"%s\"", buf);
+    }
+  }
   ViewExtra *e = view_extra(self, true);
   if (e) e->tag = text; /* reuse tag as text storage for labels */
   return 0;

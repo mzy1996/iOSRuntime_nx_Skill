@@ -927,6 +927,14 @@ static uint32_t lc_malloc(Cpu *cpu, uint32_t size, uint32_t b, uint32_t c, uint3
   (void)c;
   (void)d;
   if (!g_guest_mem) return 0;
+  {
+    static int amode = -1, acount;
+    if (amode < 0) amode = getenv("ZI_TRACE_ALLOC") ? 1 : 0;
+    if (amode && acount < 24 && size >= 8192) {
+      acount++;
+      LOGI(TAG, "alloc %u bytes (lr=%08x)", size, cpu->r[14]);
+    }
+  }
   if (size == 0) size = 1;
   {
     gaddr p = gmem_alloc(g_guest_mem, size);
