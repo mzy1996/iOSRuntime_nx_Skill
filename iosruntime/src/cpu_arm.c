@@ -13,6 +13,8 @@
  * function.
  */
 #include "cpu_internal.h"
+
+static void pc_sample_record(gaddr pc);
 #include "iosrt/hle.h"
 #include "iosrt/platform.h"
 
@@ -224,6 +226,27 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
       }
     }
     pc_history_record(c, pc);
+    {
+      static gaddr wp = 1; /* ZI_WATCH_PC=<hex>: log first hits of one address */
+      static int wcount;
+      if (wp == 1) {
+        const char *e = getenv("ZI_WATCH_PC");
+        wp = e ? (gaddr)strtoul(e, NULL, 0) : 0;
+      }
+      if (wp && pc == wp && wcount < 8) {
+        wcount++;
+        LOGW("cpu", "WATCH_PC hit %d at pc=%08x lr=%08x", wcount, pc, c->r[14]);
+      }
+    }
+    {
+      static uint64_t sample_tick;
+      static int smode = -1;
+      if (smode < 0) smode = getenv("ZI_PC_SAMPLE") ? 1 : 0;
+      if (smode && ++sample_tick >= 4096) {
+        sample_tick = 0;
+        pc_sample_record(pc);
+      }
+    }
     /* ZI_WATCH_PK: periodically look for a decrypted ZIP signature in guest
      * memory. This proves whether the game decrypts data.pack before its ZIP
      * reader sees it, and where the result lands. */
@@ -1240,6 +1263,38 @@ static void step_trace_record(Cpu *c, gaddr pc, uint32_t insn, const uint32_t *p
   fprintf(g_step_fp, " %08x %08x", pre[13], pre[14]);
   for (int i = 0; i < 13; i++) fprintf(g_step_fp, " %08x", c->r[i]);
   fprintf(g_step_fp, " %08x %08x %08x %08x\n", c->r[13], c->r[14], pre_cpsr, c->cpsr);
+}
+
+/* PC sampler: every 4096 instructions, bump a counter for the current PC.
+ * ZI_PC_SAMPLE=<file> dumps the hottest addresses at shutdown, which shows what
+ * the guest spends its frames on (mapped to symbols offline). */
+#define PC_SAMPLE_SLOTS 8192
+static gaddr g_pc_sample_addr[PC_SAMPLE_SLOTS];
+static uint32_t g_pc_sample_count[PC_SAMPLE_SLOTS];
+static int g_pc_sample_mode = -1;
+
+void pc_sample_dump(const char *path) {
+  FILE *f = fopen(path, "w");
+  if (!f) return;
+  for (int i = 0; i < PC_SAMPLE_SLOTS; i++) {
+    if (g_pc_sample_count[i]) fprintf(f, "%08x %u\n", g_pc_sample_addr[i], g_pc_sample_count[i]);
+  }
+  fclose(f);
+}
+
+static uint64_t g_pc_sample_after, g_pc_sample_tick;
+
+static void pc_sample_record(gaddr pc) {
+  if (g_pc_sample_mode < 0) {
+    g_pc_sample_mode = getenv("ZI_PC_SAMPLE") ? 1 : 0;
+    if (getenv("ZI_PC_SAMPLE_AFTER"))
+      g_pc_sample_after = strtoull(getenv("ZI_PC_SAMPLE_AFTER"), NULL, 0);
+  }
+  if (!g_pc_sample_mode) return;
+  if (++g_pc_sample_tick < g_pc_sample_after) return;
+  uint32_t h = (pc >> 2) & (PC_SAMPLE_SLOTS - 1);
+  if (g_pc_sample_count[h] == 0) g_pc_sample_addr[h] = pc;
+  if (g_pc_sample_addr[h] == pc && g_pc_sample_count[h] != 0xFFFFFFFFu) g_pc_sample_count[h]++;
 }
 
 bool arm_step(Cpu *c) {

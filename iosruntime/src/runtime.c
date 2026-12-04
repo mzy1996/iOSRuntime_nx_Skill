@@ -236,6 +236,10 @@ int iosrt_run(const IosrtConfig *cfg) {
       fclose(f);
     }
   }
+  if (getenv("ZI_PC_SAMPLE")) {
+    extern void pc_sample_dump(const char *path);
+    pc_sample_dump(getenv("ZI_PC_SAMPLE"));
+  }
   objc_print_stats();
   iosrt_libc_atexit();
   plat_shutdown();

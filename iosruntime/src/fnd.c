@@ -1529,7 +1529,15 @@ int host_timers_fire(void) {
     if (t->target && t->selector) {
       /* The selector was captured from @selector(...) as a guest C string. */
       const char *selname = (const char *)g2h(g_guest_mem, t->selector);
-      if (selname) { uint32_t a[1] = {obj}; objc_call(g_cpu, t->target, t->selector, 1, a); }
+      if (selname) {
+        static int tmode = -1, tcount;
+        if (tmode < 0) tmode = getenv("ZI_TRACE_TIMERS") ? 1 : 0;
+        if (tmode && tcount++ < 40)
+          LOGI(TAG, "timer fire #%d: %s target=%08x interval=%.4f now=%.3f", tcount, selname, t->target,
+               t->interval, now);
+        uint32_t a[1] = {obj};
+        objc_call(g_cpu, t->target, t->selector, 1, a);
+      }
     }
     fired++;
   }
