@@ -253,6 +253,61 @@ static bool upload_pixels(SwglTexLevel *level, const uint8_t *src, int width,
   return true;
 }
 
+
+/* ------------------------------------------------------------------ ETC1 ---- */
+static const int k_etc1_mod[8][4] = {
+    {2, 8, -2, -8},     {5, 17, -5, -17},   {9, 29, -9, -29},   {13, 42, -13, -42},
+    {18, 60, -18, -60}, {24, 80, -24, -80}, {33, 106, -33, -106}, {47, 183, -47, -183},
+};
+
+static int etc1_clamp(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+
+static void etc1_decode(const uint8_t *data, int data_size, int width, int height, uint32_t *out) {
+  int bx, by;
+  if (!data || data_size < (width * height) / 2) {
+    for (int i = 0; i < width * height; i++) out[i] = swgl_pack_rgba(255, 0, 255, 255);
+    return;
+  }
+  for (by = 0; by < height / 4; by++) {
+    for (bx = 0; bx < width / 4; bx++) {
+      const uint8_t *b = data + (size_t)(by * (width / 4) + bx) * 8;
+      uint32_t high = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+      uint32_t low = ((uint32_t)b[4] << 24) | ((uint32_t)b[5] << 16) | ((uint32_t)b[6] << 8) | b[7];
+      int diff = (high >> 1) & 1, flip = high & 1;
+      int t1 = (high >> 5) & 7, t2 = (high >> 8) & 7;
+      int r1, g1, b1, r2, g2, b2;
+      if (diff) {
+        int dr, dg, db;
+        r1 = (high >> 27) & 31; g1 = (high >> 22) & 31; b1 = (high >> 17) & 31;
+        dr = (high >> 14) & 7; dg = (high >> 11) & 7; db = (high >> 8) & 7;
+        if (dr & 4) dr -= 8;
+        if (dg & 4) dg -= 8;
+        if (db & 4) db -= 8;
+        r2 = r1 + dr; g2 = g1 + dg; b2 = b1 + db;
+        r1 = (r1 << 3) | (r1 >> 2); g1 = (g1 << 3) | (g1 >> 2); b1 = (b1 << 3) | (b1 >> 2);
+        r2 = (r2 << 3) | (r2 >> 2); g2 = (g2 << 3) | (g2 >> 2); b2 = (b2 << 3) | (b2 >> 2);
+      } else {
+        r1 = (high >> 28) & 15; g1 = (high >> 24) & 15; b1 = (high >> 20) & 15;
+        r2 = (high >> 16) & 15; g2 = (high >> 12) & 15; b2 = (high >> 8) & 15;
+        r1 = (r1 << 4) | r1; g1 = (g1 << 4) | g1; b1 = (b1 << 4) | b1;
+        r2 = (r2 << 4) | r2; g2 = (g2 << 4) | g2; b2 = (b2 << 4) | b2;
+      }
+      for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+          int k = x * 4 + y;
+          int idx = (int)((low >> (2 * k)) & 3);
+          int sb = flip ? (y >= 2) : (x >= 2);
+          int tab = sb ? t2 : t1;
+          int m = k_etc1_mod[tab][idx];
+          int br = sb ? r2 : r1, bg = sb ? g2 : g1, bb = sb ? b2 : b1;
+          int px = (by * 4 + y) * width + bx * 4 + x;
+          out[px] = swgl_pack_rgba(etc1_clamp(br + m), etc1_clamp(bg + m), etc1_clamp(bb + m), 255);
+        }
+      }
+    }
+  }
+}
+
 /* ------------------------------------------------------- PVRTC decompression
  * The format stores 4x4 (4bpp) or 8x4 (2bpp) pixel blocks as 64-bit words:
  * 32 modulation bits + two 16-bit colours (5:5:5 plus one alpha bit). Pixel
@@ -562,6 +617,8 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
         dumped++;
       }
     }
+  } else if (format == 0x8C00u /* GL_ETC1_RGB8_OES */) {
+    etc1_decode(src, src ? image_size : 0, width, height, t->level[level].pixels);
   } else {
     for (int i = 0; i < width * height; i++)
       t->level[level].pixels[i] = swgl_pack_rgba(255, 0, 255, 255);
