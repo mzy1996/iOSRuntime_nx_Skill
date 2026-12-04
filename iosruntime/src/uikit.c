@@ -58,6 +58,8 @@ typedef struct ControllerExtra {
   gaddr obj;
   gaddr view;
   gaddr title;
+  bool loaded;    /* viewDidLoad already delivered */
+  bool appeared;  /* viewWillAppear/viewDidAppear already delivered */
 } ControllerExtra;
 #define MAX_CONTROLLERS 128
 static ControllerExtra g_controllers[MAX_CONTROLLERS];
@@ -476,12 +478,28 @@ static uint32_t vc_init_nib(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint
   return self;
 }
 static uint32_t vc_view(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
-  (void)c; (void)s; (void)a2; (void)a3;
+  (void)s; (void)a2; (void)a3;
   ControllerExtra *e = controller_extra(self, true);
   if (!e->view) {
     gaddr v = objc_new_object(g_cls_uiview, 0);
     VIEW(v)->frame = screen_rect();
     e->view = v;
+  }
+  /* Loading a view controller's view runs its lifecycle callbacks. Games that
+   * start their cutscene/movie playback in -viewDidLoad never advance without
+   * this, so dispatch to the guest's overrides. */
+  if (!e->loaded) {
+    e->loaded = true;
+    gaddr sel = objc_selector("viewDidLoad");
+    if (sel && objc_responds(self, sel)) objc_call(c, self, sel, 0, NULL);
+  }
+  if (!e->appeared) {
+    e->appeared = true;
+    uint32_t args[1] = {3u}; /* landscape right */
+    gaddr sel = objc_selector("viewWillAppear:");
+    if (sel && objc_responds(self, sel)) objc_call(c, self, sel, 1, args);
+    sel = objc_selector("viewDidAppear:");
+    if (sel && objc_responds(self, sel)) objc_call(c, self, sel, 1, args);
   }
   return e->view;
 }

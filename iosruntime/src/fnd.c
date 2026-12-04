@@ -1717,12 +1717,75 @@ static uint32_t nc_noop(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t
   (void)c; (void)self; (void)s; (void)a2; (void)a3;
   return 0;
 }
+
+/* Real notification delivery: the guest registers observers and posts names;
+ * UIKit also posts the standard UIApplication notifications at launch. */
+#define MAX_OBSERVERS 64
+typedef struct {
+  gaddr observer;
+  gaddr selector;
+  gaddr name;   /* NSString or 0 for "any name" */
+  gaddr object; /* sender filter or 0 */
+} Observer;
+static Observer g_observers[MAX_OBSERVERS];
+static int g_nobservers;
+
+static void name_of(gaddr str, char *buf, size_t n) {
+  buf[0] = 0;
+  if (str) host_cstr(str, buf, n);
+}
+
+static uint32_t nc_add_observer(Cpu *c, uint32_t self, uint32_t sel, uint32_t observer,
+                                uint32_t selector) {
+  uint32_t name = cpu_arg(c, 4);
+  uint32_t object = cpu_arg(c, 5);
+  (void)self; (void)sel;
+  if (g_nobservers >= MAX_OBSERVERS) return 0;
+  g_observers[g_nobservers].observer = observer;
+  g_observers[g_nobservers].selector = selector;
+  g_observers[g_nobservers].name = name;
+  g_observers[g_nobservers].object = object;
+  g_nobservers++;
+  {
+    static int mode = -1;
+    char nm[128];
+    if (mode < 0) mode = getenv("ZI_TRACE_NOTIFY") ? 1 : 0;
+    if (mode) {
+      name_of(name, nm, sizeof nm);
+      LOGI(TAG, "addObserver %08x sel=%08x name=\"%s\" object=%08x", observer, selector,
+           name ? nm : "(any)", object);
+    }
+  }
+  return 0;
+}
+
+/* Deliver a notification by name. `sender` (may be 0) filters per-object observers. */
+void host_post_notification(const char *name) {
+  if (!name || !g_cpu) return;
+  for (int i = 0; i < g_nobservers; i++) {
+    char nm[128];
+    if (g_observers[i].name) {
+      name_of(g_observers[i].name, nm, sizeof nm);
+      if (strcmp(nm, name) != 0) continue;
+    }
+    if (g_observers[i].observer && g_observers[i].selector)
+      objc_call(g_cpu, g_observers[i].observer, g_observers[i].selector, 0, NULL);
+  }
+}
+
+static uint32_t nc_post(Cpu *c, uint32_t self, uint32_t sel, uint32_t name, uint32_t object) {
+  char nm[128];
+  (void)c; (void)self; (void)sel; (void)object;
+  name_of(name, nm, sizeof nm);
+  host_post_notification(nm);
+  return 0;
+}
 static const ObjcMethod m_nsnotificationcenter[] = {
-    {"addObserver:selector:name:object:", nc_noop},
+    {"addObserver:selector:name:object:", nc_add_observer},
     {"removeObserver:", nc_noop},
     {"removeObserver:name:object:", nc_noop},
-    {"postNotificationName:object:", nc_noop},
-    {"postNotificationName:object:userInfo:", nc_noop},
+    {"postNotificationName:object:", nc_post},
+    {"postNotificationName:object:userInfo:", nc_post},
 };
 static const ObjcMethod m_nsnotificationcenter_class[] = {{"defaultCenter", nc_default}};
 

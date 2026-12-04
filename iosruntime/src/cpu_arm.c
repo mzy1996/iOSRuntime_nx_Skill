@@ -256,10 +256,17 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
           if (df) fclose(df);
         }
       }
-      if (wp && pc == wp && wcount < 8) {
+      {
+        static int wmax = -1;
+        if (wmax < 0) {
+          const char *e = getenv("ZI_WATCH_MAX");
+          wmax = e ? atoi(e) : 8;
+        }
+        if (wp && pc == wp && wcount <= wmax) {
         wcount++;
         LOGW("cpu", "WATCH_PC hit %d at pc=%08x lr=%08x r0=%08x r1=%08x r2=%08x r3=%08x", wcount, pc,
              c->r[14], c->r[0], c->r[1], c->r[2], c->r[3]);
+        }
       }
     }
     {
