@@ -1489,6 +1489,14 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
                                    uint32_t delegate_class) {
   (void)argc; (void)argv; (void)principal; (void)delegate_class;
   LOGI(TAG, "UIApplicationMain starting");
+  if (getenv("ZI_PATCH_FONTPAGE") && g_guest_mem) {
+    /* Diagnostic: in CSSprite::PaintFModule force the module's texture page
+     * bits to 0 (0x1585ac: and r1, sb, #0xc0 -> mov r1, #0), which tells us
+     * whether the CJK glyphs hide on a second atlas page. */
+    uint32_t code = 0xE3A01000u;
+    memcpy(g_guest_mem->arena + 0x1585ac, &code, 4);
+    LOGI(TAG, "ZI_PATCH_FONTPAGE: page bits forced to 0");
+  }
   if (getenv("ZI_TOUCH_ACTIVE") && g_guest_mem) install_touch_cave();
   if (getenv("ZI_FORCE_TOUCHID") && g_guest_mem) {
     /* Diagnostic: in CTouchElement::Update force the element's finger id to

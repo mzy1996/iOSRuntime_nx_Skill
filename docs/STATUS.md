@@ -974,6 +974,28 @@ missing entries at that point are the audio decoder getters and
 `BaseSoundManager::play`, which is the next thing to implement (a sound system
 that hands back garbage sizes can stall the loading screen).
 
+### Round 36: after the menu click the render tick faults
+
+With `ZI_TOUCH_ACTIVE=7` the New Game click is delivered (logo fades, the game
+starts 45 sounds), then the frame loop reports:
+
+```
+guest call 00029998 faulted:  (pc=00000000 addr=43600028 write=1 lr=00028b38)
+```
+
+0x29998 is `-[EAGLView drawView:]`, the render tick.  The fault is a **store**
+to 0x43600028, which is a float bit pattern (0x43600000 = 224.0), i.e. some
+code is writing through a pointer that actually holds a coordinate.  All HLE
+imports are now resolved (no "missing:" summary), so this is not a missing
+entry point but a bad pointer in the newly started level.
+
+That is why the click path stops presenting after ~51 frames while the
+diagnostic path (`ZI_START_ACTION=102`) still renders the level.
+
+Next: capture the PC history around the fault (watch `drawView` and the store
+address) to find which object hands out the float-as-pointer, and check whether
+one of the Box2D/audio stubs returns a value with the wrong width.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

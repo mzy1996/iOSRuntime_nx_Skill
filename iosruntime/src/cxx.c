@@ -2080,6 +2080,21 @@ static uint32_t h_b2_mul(Cpu *c, uint32_t dst, uint32_t xf, uint32_t v, uint32_t
   return dst;
 }
 
+/* Audio decoder stubs: the game asks these for PCM properties when a sound
+ * starts.  Returning plausible constants keeps the mixer maths valid. */
+static uint32_t h_ret_44100(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+  (void)c; (void)a0; (void)a1; (void)a2; (void)a3;
+  return 44100;
+}
+static uint32_t h_ret_2(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+  (void)c; (void)a0; (void)a1; (void)a2; (void)a3;
+  return 2;
+}
+static uint32_t h_ret_zero(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+  (void)c; (void)a0; (void)a1; (void)a2; (void)a3;
+  return 0;
+}
+
 static uint32_t h_ret_true(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
   (void)c; (void)a0; (void)a1; (void)a2; (void)a3;
   return 1;
@@ -2087,6 +2102,12 @@ static uint32_t h_ret_true(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32
 static const CxxImport k_code_imports[] = {
     {"__ZNK6b2AABB7IsValidEv", h_ret_true},
     {"__ZN6b2Vec29NormalizeEv", h_b2_normalize},
+    {"__ZNK16CSoundDecoderPCM15GetSamplingRateEv", h_ret_44100},
+    {"__ZNK16CSoundDecoderPCM10GetChannelEv", h_ret_2},
+    {"__ZNK16CSoundDecoderPCM10GetPCMSizeEv", h_ret_zero},
+    {"__ZNK16CSoundDecoderPCM15GetTotalSamplesEv", h_ret_zero},
+    {"__ZNK16CSoundDecoderPCM21GetNbEffectiveSamplesEv", h_ret_zero},
+    {"__ZN16BaseSoundManager4playEibifi", h_ret_zero},
     {"__Z5b2MulRK7b2XFormRK6b2Vec2", h_b2_mul},
     {"__Z5b2AbsRK7b2Mat22", h_b2_abs_mat},
     {"__ZNK12b2BroadPhase7InRangeERK6b2AABB", h_b2_inrange},
