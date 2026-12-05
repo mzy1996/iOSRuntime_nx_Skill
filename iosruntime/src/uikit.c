@@ -1330,6 +1330,7 @@ static void ui_assign_touch_element(void) {
  *     .word cave+16      ; the flag byte itself
  */
 static gaddr g_touch_flag_addr;
+static uint64_t g_release_at_us;
 
 static void install_touch_cave(void) {
   if (!g_guest_mem || g_touch_flag_addr) return;
@@ -1344,6 +1345,36 @@ static void install_touch_cave(void) {
   memset(g_guest_mem->arena + cave, 0, 0x200);
   uint32_t *code = (uint32_t *)g2h(g_guest_mem, cave);
   const char *mode = getenv("ZI_TOUCH_ACTIVE");
+  if (mode && mode[0] == '6') {
+    /* Hook CTouchElement::Update at 0x14b5b8: the element's finger id follows
+     * the synthetic touch state (0 while pressed, -1 otherwise), so the
+     * control sees both the press and the release. */
+    gaddr c2 = 0x00F00200;
+    uint32_t *w = (uint32_t *)g2h(g_guest_mem, c2);
+    g_touch_flag_addr = 0x00F00100;
+    g_guest_mem->arena[g_touch_flag_addr] = 0;
+    int32_t b_cont = (int32_t)((int64_t)0x14b5c0 - (int64_t)(c2 + 0x20));
+    int32_t b_exit = (int32_t)((int64_t)0x14b984 - (int64_t)(c2 + 0x30));
+    w[0] = 0xE59F1028u;  /* ldr r1,[pc,#40]     */
+    w[1] = 0xE5D12000u;  /* ldrb r2,[r1]        */
+    w[2] = 0xE3520000u;  /* cmp r2,#0           */
+    w[3] = 0x0A000003u;  /* beq notouch         */
+    w[4] = 0xE3A02000u;  /* mov r2,#0           */
+    w[5] = 0xE5842028u;  /* str r2,[r4,#0x28]   */
+    w[6] = 0xEA000000u | ((uint32_t)(b_cont >> 2) & 0xFFFFFFu);
+    w[7] = 0xE584202Cu;  /* str r2,[r4,#0x2c]   */
+    w[8] = 0xE3E02000u;  /* mvn r2,#0           */
+    w[9] = 0xE5842028u;  /* str r2,[r4,#0x28]   */
+    w[10] = 0xEA000000u | ((uint32_t)(b_exit >> 2) & 0xFFFFFFu);
+    w[11] = 0xE1A00000u;
+    uint32_t flag6 = g_touch_flag_addr;
+    memcpy(&w[12], &flag6, 4);
+    int32_t off6 = (int32_t)((int64_t)c2 - (int64_t)(0x14b5b8 + 8));
+    uint32_t insn6 = 0xEA000000u | ((uint32_t)(off6 >> 2) & 0xFFFFFFu);
+    memcpy(g_guest_mem->arena + 0x14b5b8, &insn6, 4);
+    LOGI(TAG, "touch active: Update hook -> %08x flag %08x", c2, g_touch_flag_addr);
+    return;
+  }
   if (mode && mode[0] == '5') {
     /* Variant 5: only the IsTouchInsideElement id patch (isolates whether
      * that single instruction patch is legal). */
@@ -1592,10 +1623,16 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
       ui_touch_deliver(1, in.touch_x, in.touch_y);
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("move", in.touch_x, in.touch_y);
     } else if (!in.touch_active && prev_touch) {
-      if (g_touch_flag_addr) g_guest_mem->arena[g_touch_flag_addr] = 0;
+      /* Keep the element's finger id valid for a moment after the release so
+       * the control can process the touch-end transition, then drop it. */
+      if (g_touch_flag_addr) g_release_at_us = plat_time_us() + 600000u;
       ui_touch_deliver(3, prev_x, prev_y);
       if (getenv("ZI_ASSIGN_ELEMENTS")) ui_release_touch_element();
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("up", prev_x, prev_y);
+    }
+    if (g_touch_flag_addr && g_release_at_us && plat_time_us() >= g_release_at_us) {
+      g_guest_mem->arena[g_touch_flag_addr] = 0;
+      g_release_at_us = 0;
     }
     if (in.touch_active) {
       prev_x = in.touch_x;

@@ -936,6 +936,28 @@ passes": the element id write happens in `IsActive`, but the control may read
 the id elsewhere (or call `IsActive` on a different sub-object), which is the
 next thing to instrument.
 
+### Round 34: a conditional finger id makes the menu button press
+
+`ZI_TOUCH_ACTIVE=6` hooks `CTouchElement::Update` at 0x14b5b8 through a cave on
+the fixed scratch page (0x00F00200).  While the synthetic touch is down the
+hook sets the element's finger id (both `[+0x28]` and `[+0x2c]`) to 0; after
+the release it restores -1.  A 2.5 s synthetic tap on "New Game" now shows the
+button **visibly pressed** - the first time real input drives the menu.
+
+The click still does not fire, and the cause is now understood: the button stays
+pressed because `CTouchPad::EventTouchUp` (0x14bff4) stores the *final*
+coordinates and only clears the per-finger state word, so
+`IsTouchInsideElement` keeps reporting "inside".  In the real engine the
+element's own state machine sees that state transition and emits the release;
+forcing the id bypasses that machine entirely.
+
+Proper fix (next): at touch-begin write the element's token into
+`CTouchElement::s_elementByTouch[0]` (0x5db010) - the assignment the guest
+never performs - instead of forcing the id.  Then `IsActive` returns true
+through the engine's own path, `Update` observes the pad's end-of-touch state,
+and the release fires normally.  The cave already runs with the element pointer
+in r0, so it can publish `[r0+0x20]` there.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
