@@ -832,6 +832,30 @@ at 0x14c69c is the likely assignment site, called when a control claims a
 touch).  The fix should make elements that contain a *new* pad touch claim it,
 and release it when the pad reports the touch ended, rather than pinning id 0.
 
+### Round 25: what actually sets the element's active flag
+
+`CTouchElement::Update` sets `[element+1]` (the flag `IsActive` returns) at
+0x14b8ac with:
+
+```
+byte[+1] = (s_elementByTouch[id] == element[+0x20]) ? 1 : 0
+```
+
+where `id` is `[element+0x28]` (and optionally `[element+0x2c]` when the
+`[element+0x24]`/`[element+0x25]` flags are set).  `s_elementByTouch` is
+`CTouchElement::s_elementByTouch` at 0x5db010.
+
+So an element is "active" exactly when the global per-finger slot points at its
+own token (`[element+0x20]`).  Nothing populates that slot in the port yet -
+which is why every element keeps `id = -1` and `Update` takes the early exit at
+0x14b848.  `DisableAllOtherElements(id)` (0x14c69c) is the natural writer (it is
+called by controls that win a touch), but reaching it requires `IsActive`, so
+the very first claim must come from somewhere else - most likely the code that
+distributes a *new* pad touch over the enabled element list.
+
+Next: find the writer of `s_elementByTouch` (watch 0x5db010 with a real tap) and
+call the same distribution path when the pad reports a new touch.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
