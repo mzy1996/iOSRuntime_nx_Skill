@@ -1016,6 +1016,28 @@ never initialised - the next thing to trace (identify which object's vtable slot
 is null; the Box2D constructor stub is a prime suspect for leaving a field
 zeroed).
 
+### Round 38: the null call comes from the button's action dispatch
+
+Instruction history at the null-call fault ends inside
+`VisualControlButton::Update`:
+
+```
+00147418: e59500d8   ldr  r0,[r5,#0xd8]   ; the control's action target
+00147430: e5903000   ldr  r3,[r0]         ; vtable
+00147438: e593f014   ldr  pc,[r3,#0x14]   ; call slot 0x14
+```
+
+The jump goes to address 0, i.e. the object in `[button+0xd8]` has a null
+`slot 0x14` (or r0 itself is zero).  `ZI_FAULT_DUMP=1` reports `sl=0`,
+`[sl+0xc]=0`, so the object is not the menu we expect.
+
+This only happens on the *real click* path; `ZI_START_ACTION` calls the menu's
+`VisualControlDoAction` directly and skips this dispatch.  Next: log r0/r3 at
+0x147438 (or dump the object at `[button+0xd8]`) to identify which class the
+dispatch targets, then make sure its vtable slot is initialised - possibly a
+control whose parent/menu pointer is only set when the menu is entered through
+the normal submenu transition.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
