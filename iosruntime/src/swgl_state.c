@@ -443,39 +443,8 @@ void swgl_gl_load_identity(void) {
   if (s) swgl_mat_identity(s->m[s->top]);
 }
 
-/* ZI_WIDE_K: widescreen compensation (the Vita port's WIDE_K trick).  When
- * the presentation stretches the 4:3 image to 16:9, scaling the projection's
- * clip-x by 1/stretch makes the 3D gain field of view instead of being
- * stretched, while UI laid out in screen coordinates keeps its size and stays
- * centred. */
-static float wide_k(void) {
-  static int init;
-  static float k = 1.0f;
-  if (!init) {
-    init = 1;
-    const char *e = getenv("ZI_WIDE_K");
-    if (e) {
-      float v = (float)atof(e);
-      if (v > 0.05f && v < 2.0f) k = v;
-    }
-  }
-  return k;
-}
-
 void swgl_gl_load_matrixf(const float *m) {
   SwglMatStack *s = current_stack();
-  if (m && s == &g_gl.proj) {
-    float k = wide_k();
-    if (k != 1.0f) {
-      float tmp[16];
-      memcpy(tmp, m, sizeof tmp);
-      tmp[0] *= k; tmp[4] *= k; tmp[8] *= k; tmp[12] *= k;
-      if (s->top >= 0 && s->top < SWGL_MAX_MATRIX_STACK) {
-        memcpy(s->m[s->top], tmp, sizeof tmp);
-        return;
-      }
-    }
-  }
   /* ZI_FIX_PROJ: diagnostic. When the guest hands us a non-finite projection
    * matrix (its camera maths produced inf/NaN), substitute an orthographic
    * projection so the rest of the pipeline can be validated. */

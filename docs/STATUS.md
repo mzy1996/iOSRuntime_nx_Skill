@@ -1057,21 +1057,17 @@ This is the concrete bug to chase: something writes a vtable address into
 struct-returning HLE call that overwrites the field, or a placement-new path -
 the same class of bug as the earlier r0/r4 cave mistake.
 
-### Round 40: Vita-style widescreen (WIDE_K)
+### Presentation: pillarboxed 960x720 on the Switch
 
-Implemented the Vita port's scheme.  `ZI_WIDE_K=<k>` makes
-`swgl_gl_load_matrixf` scale the projection's clip-x by `k` (the Vita port
-scales the row around the framebuffer centre), and `platform_nx` fills the
-whole 1280x720 framebuffer instead of preserving the 4:3 aspect when the same
-variable is set.  For a 1024x768 drawable the value is **0.75** (= 960/1280):
+The Vita-style `WIDE_K` experiment was reverted.  It filled 1280x720 by
+stretching the 1024x768 image (horizontal 1.25, vertical 0.9375), and even with
+the projection compensation that leaves the UI 6.25% shorter vertically - text
+looked squashed.  For a 4:3 guest on a 16:9 screen the only distortion-free
+options are pillarboxing or cropping.
 
-* the 3D frustum covers 1/k = 1.33x more horizontal field of view, so the
-  scene fills the screen instead of being stretched;
-* UI laid out in the 1024-wide drawable is compressed to the middle 768 and the
-  presentation stretches it back, so HUD/menu keep their size, centred;
-* everything is gated behind `ZI_WIDE_K`, so the default build is unchanged.
-
-Switch NRO builds with the new path (797 314 B).
+The port now pillarboxes: `platform_nx` scales uniformly by the smaller ratio
+and centres the result, so 1024x768 becomes **960x720 with 160 px black bars**
+on each side, exactly as verified in `work/pillarbox_preview.png`.
 
 ## What has not been exercised yet
 
