@@ -1038,6 +1038,25 @@ dispatch targets, then make sure its vtable slot is initialised - possibly a
 control whose parent/menu pointer is only set when the menu is entered through
 the normal submenu transition.
 
+### Round 39: the dispatch target is a vtable address, not an object
+
+Watching 0x147438 (the indirect call in `VisualControlButton::Update`) during a
+real click gives exactly one hit - the one that faults:
+
+```
+WATCH_PC hit 1 at pc=00147438 r0=005a5e48 r1=00000181 r2=00000287 r3=00146d6c
+```
+
+`r0` (loaded from `[button+0xd8]`) is **0x5a5e48**, which is the address point of
+`__ZTV19VisualControlButton` - the button's own vtable.  So the field that is
+supposed to hold the action target holds a *vtable pointer* instead, and the
+dispatch then does `ldr pc,[r3,#0x14]` on garbage.
+
+This is the concrete bug to chase: something writes a vtable address into
+`[button+0xd8]`.  Likely candidates are a constructor with a wrong `this`, a
+struct-returning HLE call that overwrites the field, or a placement-new path -
+the same class of bug as the earlier r0/r4 cave mistake.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
