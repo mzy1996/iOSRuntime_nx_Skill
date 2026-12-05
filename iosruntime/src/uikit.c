@@ -1317,6 +1317,15 @@ static void ui_assign_touch_element(void) {
   }
 }
 
+/* setenv() is POSIX; the Windows host build uses _putenv_s(). */
+static int zi_setenv(const char *name, const char *value) {
+#ifdef _WIN32
+  return _putenv_s(name, value);
+#else
+  return setenv(name, value, 1);
+#endif
+}
+
 /* --------------------------------------------------- touch activation cave */
 /* CTouchElement::IsActive's real body requires s_elementByTouch[id] to point
  * at the element, but nothing in the guest fills that table for a fresh touch.
@@ -1528,8 +1537,8 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
   if (getenv("ZI_QUICK_START")) {
     /* Port convenience: skip the language/menu screens and drop straight into
      * the first level.  Reuses the two diagnostics below. */
-    setenv("ZI_SELECT_LANG", "509", 1); /* Chinese */
-    setenv("ZI_START_ACTION", "102", 1);
+    zi_setenv("ZI_SELECT_LANG", "509"); /* Chinese */
+    zi_setenv("ZI_START_ACTION", "102");
     LOGI(TAG, "ZI_QUICK_START: language 509 then start action 102");
   }
   if (getenv("ZI_PATCH_CLICK") && g_guest_mem) {
@@ -1776,7 +1785,7 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     }
     prev_touch = in.touch_active;
     if (g_shim_action && plat_frame_count() >= 40) {
-      setenv("ZI_START_ACTION", g_shim_action, 1);
+      zi_setenv("ZI_START_ACTION", g_shim_action);
       g_shim_action = NULL;
     }
     {
