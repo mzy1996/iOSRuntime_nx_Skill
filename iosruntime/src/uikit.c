@@ -1266,6 +1266,13 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
                                    uint32_t delegate_class) {
   (void)argc; (void)argv; (void)principal; (void)delegate_class;
   LOGI(TAG, "UIApplicationMain starting");
+  if (getenv("ZI_PATCH_ACTIVE") && g_guest_mem) {
+    /* Diagnostic: make CTouchElement::IsActive() always true so the button's
+     * touch-inside test runs. */
+    uint32_t code[2] = {0xE3A00001u, 0xE12FFF1Eu};
+    memcpy(g_guest_mem->arena + 0x14b0a8, code, sizeof code);
+    LOGI(TAG, "ZI_PATCH_ACTIVE: patched CTouchElement::IsActive");
+  }
   if (getenv("ZI_PATCH_FINDCHAR") && g_guest_mem) {
     /* Diagnostic: make CFont::FindChar return glyph 1 for every char. */
     uint32_t code[2] = {0xE3A00001u, 0xE12FFF1Eu};

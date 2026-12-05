@@ -795,6 +795,25 @@ Note that the level is currently entered through diagnostics
 (`ZI_SELECT_LANG=509` + `ZI_START_ACTION=102`); real touch input still does not
 drive the menus, so a user cannot reach it yet without those variables.
 
+### Round 22: menu taps still do not register
+
+A synthetic press on the main menu's "New Game" (`ZI_TAPS=45:385:512`, which
+`TouchScreenBase` converts to the landscape point 512,383) leaves the screen
+unchanged.  Forcing `CTouchElement::IsActive()` (0x14b0a8) to return true does
+not help either, so the next gate is the coordinate test.
+
+`CTouchElement::SetScreenCoordinates` (0x14b004) is called with element
+rectangles in landscape display space (values up to 852x552 were observed), the
+same space the converted touch point lands in, so the spaces match.
+
+The leading hypothesis is the per-element finger id: `IsTouchInsideElement`
+reads the id from `[element+0x28]` / `[element+0x2c]` and uses it to index
+`s_touchCurrentX/Y[]`; the dumped elements had both fields set to -1, i.e. no
+touch was ever assigned to them.  The assignment presumably happens in the
+element's own update once the pad reports a new event, so the two are circular
+until the pad's bookkeeping (`s_touchHasNewEvent` and the "current element"
+global) is correct.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
