@@ -1262,6 +1262,19 @@ grid is not being populated, which is the thing to chase next - the level grid
 may be built asynchronously (a loading thread) or by a code path the port does
 not reach.
 
+### Round 54: the grid stream constructor does run (root + two children)
+
+Watching HierarchicalGridNode_Quad::C2(DataStream&) (0xb9428) during a level
+load gives exactly **3 constructions**, all with the same stream (stack
+0x1feefe0c): the root plus two children.  So the grid is deserialised, but the
+tree is tiny - the rest of the tree is presumably created on demand, and the
+Get(159, 79) query then walks into a child slot that the port left null.
+
+That makes the query itself (index range vs the node's stored dimensions at
++4/+6) the next thing to inspect: if the indices are legitimate the code should
+be creating child nodes on demand, and the creation path is what the port
+misses.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
