@@ -1239,6 +1239,16 @@ So the next step is the stream itself: instrument `DataStream::ReadShort` /
 against the file, looking for a shifted or short read that would make the grid
 deserialiser consume the wrong bytes.
 
+### Round 52: the grid lookup cannot simply be stubbed
+
+ZI_PATCH_GRID=1 makes HierarchicalGridNode_Quad::Get return null.  The
+level then faults at ddr=00000000 instead of c53049ef, i.e. the callers do
+dereference the result - the grid is required, and the real bug is the bogus
+node pointer handed out about 20 s into the level.  The value is not present
+literally in any game file, so it is computed (base + index*stride with an
+out-of-range index, or a hash), which keeps pointing at the query coordinates
+or the grid metadata rather than at the file bytes.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

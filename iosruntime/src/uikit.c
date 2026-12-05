@@ -1541,6 +1541,14 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     zi_setenv("ZI_START_ACTION", "102");
     LOGI(TAG, "ZI_QUICK_START: language 509 then start action 102");
   }
+  if (getenv("ZI_PATCH_GRID") && g_guest_mem) {
+    /* Diagnostic: HierarchicalGridNode_Quad::Get returns null.  The level's
+     * spatial grid hands out a bogus node pointer about 20 s into the level;
+     * a null result tells us whether the callers tolerate an empty cell. */
+    uint32_t code[2] = {0xE3A00000u, 0xE12FFF1Eu};
+    memcpy(g_guest_mem->arena + 0xb8dec, code, sizeof code);
+    LOGI(TAG, "ZI_PATCH_GRID: grid Get() forced to null");
+  }
   if (getenv("ZI_PATCH_CLICK") && g_guest_mem) {
     /* Diagnostic: the button's click path reads a "sound object" from
      * [button+0xd8] (which holds a vtable address here) and skips the click if
