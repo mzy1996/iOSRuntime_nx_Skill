@@ -856,6 +856,30 @@ distributes a *new* pad touch over the enabled element list.
 Next: find the writer of `s_elementByTouch` (watch 0x5db010 with a real tap) and
 call the same distribution path when the pad reports a new touch.
 
+### Round 26: plan for the element assignment
+
+Callers of `DisableAllOtherElements` are only `VisualControlButton`,
+`VisualControlPane`, `VisualControlSlider` and `VisualControlPaneExtended` -
+all of them after `IsActive()`, so they cannot provide the first claim.
+`CTouchPad::UpdateCounters` (0x14aca8) is only gesture accumulation, and
+`CTouchPad::EventTouchMove` touches `s_singleEnabledElement` for the
+"single element" mode - neither distributes touches to elements.
+
+Conclusion: the port has to do the distribution itself.  Bounded plan:
+
+1. on a new pad touch (`s_touchHasNewEvent[id]`), read the element registry
+   (`CTouchElement::s_elementArray` at 0x5de1ac: data pointer at +0, count at
+   +8), walk it and pick the first enabled element whose rectangle
+   (`[element+0x10..0x1c]`, landscape space) contains `s_touchCurrentX/Y[id]`;
+2. write that element's token (`[element+0x20]`) into
+   `CTouchElement::s_elementByTouch[id]` (0x5db010 + id*4) and give the element
+   the finger id (`[element+0x28] = id`);
+3. on release, clear the slot and reset `[element+0x28] = -1`.
+
+That mirrors exactly what `CTouchElement::Update` expects
+(`byte[+1] = s_elementByTouch[id] == element[+0x20]`) and keeps the guest's own
+press/release state machine intact.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
