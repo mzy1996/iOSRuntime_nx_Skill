@@ -1262,28 +1262,96 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
   /* Run loop: timers drive the game; the platform supplies input and vsync. */
   uint64_t frames = 0;
   int prev_touch = 0, prev_x = 0, prev_y = 0;
-  /* ZI_AUTO_TAP=<frame>:<x>:<y> synthesises one tap (host testing). */
-  long tap_frame = -1;
-  int tap_x = 0, tap_y = 0;
-  if (getenv("ZI_AUTO_TAP")) {
-    const char *sp = getenv("ZI_AUTO_TAP");
-    tap_frame = strtol(sp, (char **)&sp, 0);
-    if (*sp == ':') sp++;
-    tap_x = (int)strtol(sp, (char **)&sp, 0);
-    if (*sp == ':') sp++;
-    tap_y = (int)strtol(sp, NULL, 0);
+  /* ZI_AUTO_TAP=<frame>:<x>:<y> synthesises one tap (host testing).
+   * ZI_TAPS=<frame>:<x>:<y>;<frame>:<x>:<y>;... scripts a sequence. */
+  typedef struct {
+    long frame;
+    int x, y;
+    bool done;
+  } ScriptedTap;
+  ScriptedTap taps[32];
+  int ntaps = 0;
+  {
+    const char *sp = getenv("ZI_TAPS");
+    if (sp) {
+      while (*sp && ntaps < 32) {
+        long f = strtol(sp, (char **)&sp, 0);
+        if (*sp == ':') sp++;
+        int x = (int)strtol(sp, (char **)&sp, 0);
+        if (*sp == ':') sp++;
+        int y = (int)strtol(sp, (char **)&sp, 0);
+        taps[ntaps].frame = f;
+        taps[ntaps].x = x;
+        taps[ntaps].y = y;
+        taps[ntaps].done = false;
+        ntaps++;
+        while (*sp == ';' || *sp == ' ') sp++;
+      }
+    } else if (getenv("ZI_AUTO_TAP")) {
+      const char *sp = getenv("ZI_AUTO_TAP");
+      taps[0].frame = strtol(sp, (char **)&sp, 0);
+      if (*sp == ':') sp++;
+      taps[0].x = (int)strtol(sp, (char **)&sp, 0);
+      if (*sp == ':') sp++;
+      taps[0].y = (int)strtol(sp, NULL, 0);
+      taps[0].done = false;
+      ntaps = 1;
+    }
   }
   while (1) {
     extern int host_timers_fire(void);
     int fired = host_timers_fire();
     PlatInput in;
     plat_poll_input(&in);
-    if (tap_frame >= 0 && frames == (uint64_t)tap_frame) {
-      LOGI(TAG, "auto tap at (%d,%d)", tap_x, tap_y);
-      ui_touch_deliver(0, tap_x, tap_y);
+    static long hold_until = -1;
+    static int hold_x, hold_y;
+    long tap_hold = 8; /* frames; ZI_TAP_HOLD overrides */
+    {
+      static long cfg_hold = -1;
+      if (cfg_hold < 0) {
+        const char *e = getenv("ZI_TAP_HOLD");
+        cfg_hold = e ? strtol(e, NULL, 0) : 8;
+        if (cfg_hold < 1) cfg_hold = 1;
+      }
+      tap_hold = cfg_hold;
+    }
+    {
+      /* ZI_HOVER=<x>:<y> sends a single moved event before the taps, so the
+       * engine has a pointer position when the press arrives. */
+      static int hover_done;
+      if (!hover_done) {
+        const char *hv = getenv("ZI_HOVER");
+        if (hv) {
+          const char *sp = hv;
+          int hx = (int)strtol(sp, (char **)&sp, 0);
+          if (*sp == ':') sp++;
+          int hy = (int)strtol(sp, NULL, 0);
+          if (frames >= 30) {
+            hover_done = 1;
+            LOGI(TAG, "hover at (%d,%d)", hx, hy);
+            ui_touch_deliver(1, hx, hy);
+          }
+        } else {
+          hover_done = 1;
+        }
+      }
+    }
+    for (int ti = 0; ti < ntaps; ti++) {
+      if (taps[ti].done || frames != (uint64_t)taps[ti].frame) continue;
+      taps[ti].done = true;
+      LOGI(TAG, "auto tap #%d at (%d,%d)", ti, taps[ti].x, taps[ti].y);
+      hold_until = (long)frames + tap_hold - 1;
+      hold_x = taps[ti].x;
+      hold_y = taps[ti].y;
       in.touch_active = 1;
-      in.touch_x = tap_x;
-      in.touch_y = tap_y;
+      in.touch_x = hold_x;
+      in.touch_y = hold_y;
+      break;
+    }
+    if (hold_until >= 0 && (long)frames <= hold_until && !in.touch_active) {
+      in.touch_active = 1;
+      in.touch_x = hold_x;
+      in.touch_y = hold_y;
     }
     if (in.touch_active && !prev_touch) {
       ui_touch_deliver(0, in.touch_x, in.touch_y);

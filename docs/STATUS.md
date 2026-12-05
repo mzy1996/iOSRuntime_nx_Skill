@@ -483,15 +483,38 @@ more gaps surfaced on the way:
   `NSArray` and `NSSet` now fill `NSFastEnumerationState` with the ABI layout
   `{state, itemsPtr, mutationsPtr, extra[5]}` (itemsPtr at +4, mutationsPtr at
   +8, and a stable zero word from `host_enum_mutations()`).
-* the enumeration then succeeds, but the loop body is still skipped because it
-  is gated on a `__DATA` singleton at `0x005dddc8`, which the startup code
-  zeroes at 60 ms and nothing ever fills.  That is the same "engine object not
-  constructed" family as the `CXPlayerManager` crash: the input manager that
-  `touchesBegan` wants to forward to does not exist yet.
+* `0x005dddc8` is `_glLive` (the Gameloft Live object our Thumb stubs never
+  create).  It is only a red herring: when it is NULL the handler takes the
+  offline path at `0x2ae14`, which does call the engine's touch entry
+  (`0x730a8`).  The real defect was in our own run loop, described next.
 
-So `ZI_AUTO_TAP=<frame>:<x>:<y>` (display coordinates, e.g. `60:610:330` for
-中文) reaches the view but cannot select a language until the engine singleton
-is created.  This is the next blocker on the way into gameplay.
+### Input update: the whole chain runs, the menu still ignores it
+
+Drilling further with register/memory watchpoints settled several things:
+
+* `ZI_TAPS="frame:x:y;..."` scripts several taps, and a tap now holds for
+  `ZI_TAP_HOLD` frames (default 8) so it looks like a real press.
+* The "no touch" sentinel is `-1`, so `frames <= hold_until` with
+  `hold_until = -1` compared a signed value against an unsigned frame counter
+  and kept a phantom touch pressed from frame 0.  Every real tap was therefore
+  delivered as `touchesMoved:` instead of `touchesBegan:`, and the engine never
+  created a touch.  Fixed by testing `hold_until >= 0` first.
+* With that fixed, `-[EAGLView touchesBegan:withEvent:]` (0x2ab44) enqueues a
+  type-0 entry, `touchesEnded` (0x2a27c) a type-1 entry and `touchesMoved`
+  (0x2a6e0) a type-2 entry in the `TouchScreenIPhone` queue at `[obj+0x20]`
+  (count `[obj+0xc24]`).  The engine update drains the queue
+  (`0x72244 -> 0x71e24`), and for a new touch it calls `0x72520`, which builds
+  a 0x34-byte event object.
+* The coordinates are converted before the queue: a view point `(x, y)` becomes
+  `(y, 768 - x)` (landscape view -> portrait drawable).  A tap at view
+  `(158, 440)` therefore arrives at the engine as `(440, 610)` - the exact
+  pixel of the 中文 row - and the event dispatcher at `0x72520` is reached.
+* Even so the language screen stays pixel-identical for ten candidate
+  coordinates in both spaces (`ZI_TAPS` sweep), so the scene either ignores the
+  constructed event or the list built at `0x72520` is never consumed.  The
+  touch-screen object's public fields (`+0xc28..+0xc2e`, set once to the
+  768x1024 screen rect by its constructor) are never updated by a tap, which is
+  where the next investigation should start.
 
 ## What has not been exercised yet
 
