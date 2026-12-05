@@ -707,6 +707,32 @@ and the cause is now pinned down:
 Next step: trace CFontManager::GetFont / the fonts.xml load and find why the
 Chinese equivalent font is not selected (or not loaded) for the main menu.
 
+### Round 14-18: CJK captions are drawn but invisible
+
+Follow-up on the empty Chinese captions.  With ZI_WSTR=<reg> (log an
+irr::core::string<wchar_t> from a watch hit) the font loads were visible:
+ZI_Normal, ZI_Pressed, language_select, **ChineseBig**,
+language_select.
+
+The CFont objects scanned through vtable 0x5a61a0 are:
+
+| font | chars | sprite |
+|---|---|---|
+| 0x1288a38 (ChineseBig) | 1117 | 0x1288ae8, 1119 modules |
+| 0x128be10 (small) | 28 | 0x128bf08, 28 modules |
+
+ChineseBig contains all thirteen caption characters (0x7ee7 0x7eed 0x65b0
+0x6e38 0x620f 0x751f 0x5b58 0x6a21 0x5f0f 0x5173 0x5361 0x8bbe 0x7f6e), and
+CFont::DrawChar (0x164ca4) is called with font 0x1288a38, char 0x7ee7 and the
+expected screen position.  CFont::DrawChar renders through
+CSSprite::PaintFModule([font+0x14], ..., glyphIndex, ...), so the remaining
+suspect is the font atlas texture itself (load/decode/upload), not the text
+pipeline.  Forcing CFont::FindChar to return 1 makes tiny marks appear, which
+confirms drawing works and only the glyph image is missing.
+
+Next: trace the glTexImage2D upload of the ChineseBig atlas (size and format)
+and compare it with the English atlas.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

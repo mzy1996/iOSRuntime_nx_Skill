@@ -406,6 +406,35 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
             }
           }
         }
+        /* ZI_WSTR=<reg>: log the irr::core::string<wchar_t> held in that
+         * register ({data,len,...}: data at +0, used at +8). */
+        {
+          const char *ws = getenv("ZI_WSTR");
+          if (ws && g_guest_mem) {
+            int r = (int)strtol(ws, NULL, 0);
+            if (r < 0 || r > 15) r = 1;
+            gaddr sp = c->r[r];
+            void *hp = g2h(g_guest_mem, sp);
+            if (hp) {
+              uint32_t data = 0, len = 0;
+              memcpy(&data, hp, 4);
+              memcpy(&len, (uint8_t *)hp + 8, 4);
+              if (len > 24) len = 24;
+              char buf[256];
+              int off = 0;
+              buf[0] = 0;
+              for (uint32_t i = 0; i < len && data; i++) {
+                void *cp = g2h(g_guest_mem, data + i * 4);
+                uint32_t ch = 0;
+                if (!cp) break;
+                memcpy(&ch, cp, 4);
+                off += snprintf(buf + off, sizeof(buf) - (size_t)off, "%x ", ch);
+                if (off > 200) break;
+              }
+              LOGW("cpu", "  wstr[r%d]=%s", r, buf);
+            }
+          }
+        }
         LOGW("cpu", "WATCH_PC hit %d at pc=%08x lr=%08x cpsr=%08x r0=%08x r1=%08x r2=%08x r3=%08x",
              wcount, pc, c->r[14], c->cpsr, c->r[0], c->r[1], c->r[2], c->r[3]);
         LOGW("cpu", "  r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x sp=%08x",

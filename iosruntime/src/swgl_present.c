@@ -770,6 +770,29 @@ bool swgl_present(void) {
             uint32_t addr = hits[h];
             fwrite(&addr, 4, 1, df);
             fwrite(g_guest_mem->arena + addr, 1, 0x80, df);
+            /* CFont (vtable address point 0x5a61a0): dump the character
+             * table (count at +0x18, wchar array at +0x1c). */
+            if (s_vt[k] == 0x5a61a0 && addr + 0x24 <= g_guest_mem->size) {
+              uint32_t n = 0, arr = 0;
+              memcpy(&n, g_guest_mem->arena + addr + 0x18, 4);
+              memcpy(&arr, g_guest_mem->arena + addr + 0x1c, 4);
+              uint32_t marker = 0xFFFFFFF2u;
+              fwrite(&marker, 4, 1, df);
+              fwrite(&n, 4, 1, df);
+              if (arr && n < 8192 && arr + n * 4 <= g_guest_mem->size)
+                fwrite(g_guest_mem->arena + arr, 4, n, df);
+              /* Also dump the font's CSSprite ([font+0x14]) and its texture
+               * pointers so a missing atlas is visible offline. */
+              {
+                uint32_t spr = 0;
+                memcpy(&spr, g_guest_mem->arena + addr + 0x14, 4);
+                uint32_t m3 = 0xFFFFFFF3u;
+                fwrite(&m3, 4, 1, df);
+                fwrite(&spr, 4, 1, df);
+                if (spr && spr + 0x40 <= g_guest_mem->size)
+                  fwrite(g_guest_mem->arena + spr, 1, 0x40, df);
+              }
+            }
             /* GS_NewMenu (vtable address point 0x5a5e0c): also dump the
              * IMenu at [obj+4] and its control array (menu+4, count at
              * menu+0xfe4). */
