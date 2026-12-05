@@ -1275,6 +1275,22 @@ That makes the query itself (index range vs the node's stored dimensions at
 be creating child nodes on demand, and the creation path is what the port
 misses.
 
+### Round 55: the 20-second crash is the sound dispatch
+
+`ZI_PATCH_SND=1` replaces the in-binary
+`BaseSoundManager::play(x, int, const char*, float, ...)` (0x28f734) with
+`return 0`.  That function picks a sound object and calls its virtual play
+(slot 0x24); in the port that slot is null, which is the jump to address 0.
+
+With the patch the level **no longer crashes**: a 6000-iteration run presents
+1162 frames over ~300 s (about 4 fps) with no fault.  So the long-standing
+"in-level crash" was audio, not the spatial grid.
+
+New symptom at the same point: the 3D scene renders brightly for ~70 frames,
+then the framebuffer goes black (brightness 113 -> 0.1) while the HUD overlay
+keeps drawing.  That looks like a transition the port does not complete (a
+cutscene/movie or a fade waiting on something) rather than a rendering failure.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

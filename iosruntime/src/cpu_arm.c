@@ -313,6 +313,17 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
       }
     }
     pc_history_record(c, pc);
+    /* ZI_TRAP_PC0: log the caller whenever execution reaches address 0 (a null
+     * function pointer), which is otherwise hard to attribute. */
+    if (pc == 0 && getenv("ZI_TRAP_PC0")) {
+      static int shown;
+      if (shown < 4) {
+        shown++;
+        LOGW("cpu", "jump to 0: lr=%08x r0=%08x r1=%08x r2=%08x r3=%08x",
+             (unsigned)c->r[14], (unsigned)c->r[0], (unsigned)c->r[1], (unsigned)c->r[2],
+             (unsigned)c->r[3]);
+      }
+    }
     {
       static gaddr wp = 1; /* ZI_WATCH_PC=<hex>: log first hits of one address */
       static int wcount;

@@ -1541,6 +1541,14 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     zi_setenv("ZI_START_ACTION", "102");
     LOGI(TAG, "ZI_QUICK_START: language 509 then start action 102");
   }
+  if (getenv("ZI_PATCH_SND") && g_guest_mem) {
+    /* The in-binary BaseSoundManager::play(...) dispatches to a sound object
+     * whose vtable slot 0x24 is null in the port, so the game jumps to 0 about
+     * 20 s into the level.  Return 0 (silent) instead of dispatching. */
+    uint32_t code[2] = {0xE3A00000u, 0xE12FFF1Eu};
+    memcpy(g_guest_mem->arena + 0x28f734, code, sizeof code);
+    LOGI(TAG, "ZI_PATCH_SND: BaseSoundManager::play disabled (silent)");
+  }
   if (getenv("ZI_PATCH_GRID") && g_guest_mem) {
     /* Diagnostic: HierarchicalGridNode_Quad::Get returns null.  The level's
      * spatial grid hands out a bogus node pointer about 20 s into the level;
