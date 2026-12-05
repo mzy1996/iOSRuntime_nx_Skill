@@ -1084,6 +1084,30 @@ sound call is not the action itself.
 Next: find who writes 0x5a5e48 into `[button+0xd8]` (a store watch would settle
 it), or make the port supply a valid sound object there.
 
+### Round 42: in-level touch destabilises the render tick
+
+Running the quick-start path (`ZI_SELECT_LANG=509` + `ZI_START_ACTION=102`) with
+the touch cave enabled (`ZI_TOUCH_ACTIVE=8`) and three synthetic taps inside the
+level faults again in `-[EAGLView drawView:]`:
+
+```
+guest call 00029998 faulted:  (pc=00000000 addr=c53049ef write=0)
+```
+
+Without the cave the same path renders the level normally, so the cave's
+"every element is active while touching" behaviour is pressing HUD elements
+whose action dispatch hits the same kind of invalid target as the menu button
+(+0xd8 holding a vtable address).  The touch cave therefore stays a diagnostic
+and is not enabled by default.
+
+Current stable configurations:
+
+| goal | how | result |
+|---|---|---|
+| reach the level | `ZI_SELECT_LANG=509` + `ZI_START_ACTION=102` | 3D scene renders |
+| menu press | `ZI_TOUCH_ACTIVE=6` + a tap | button highlights |
+| no post-click crash | `ZI_PATCH_BTNSND=1` | menu stays stable |
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
