@@ -958,6 +958,22 @@ through the engine's own path, `Update` observes the pad's end-of-touch state,
 and the release fires normally.  The cave already runs with the element pointer
 in r0, so it can publish `[r0+0x20]` there.
 
+### Round 35: the click fires - and the game starts loading
+
+`ZI_TOUCH_ACTIVE=7` publishes the element token into
+`CTouchElement::s_elementByTouch[0]` (0x5db010) while the synthetic touch is
+down and clears it after the release (plus the finger id on the element).  With
+a 1.5 s tap on "New Game" the menu now **reacts**: the logo disappears, the
+buttons start their transition, and the game calls `BaseSoundManager::play`
+45 times - the level's audio is starting.  So press *and* release work; the
+menu click is delivered to the game.
+
+The run then stops presenting (51 frames total, last frame dark) while the
+guest keeps running until the frame budget.  No assertion is logged; the only
+missing entries at that point are the audio decoder getters and
+`BaseSoundManager::play`, which is the next thing to implement (a sound system
+that hands back garbage sizes can stall the loading screen).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

@@ -1345,6 +1345,41 @@ static void install_touch_cave(void) {
   memset(g_guest_mem->arena + cave, 0, 0x200);
   uint32_t *code = (uint32_t *)g2h(g_guest_mem, cave);
   const char *mode = getenv("ZI_TOUCH_ACTIVE");
+  if (mode && mode[0] == '7') {
+    /* Publish the element token into CTouchElement::s_elementByTouch[0] while
+     * the synthetic touch is down - the assignment the guest never performs.
+     * Also give the element finger id 0 so IsTouchInsideElement can index the
+     * pad coordinates. */
+    gaddr c3 = 0x00F00300;
+    uint32_t *w = (uint32_t *)g2h(g_guest_mem, c3);
+    g_touch_flag_addr = 0x00F00100;
+    g_guest_mem->arena[g_touch_flag_addr] = 0;
+    uint32_t slot = 0x5db010; /* s_elementByTouch[0] */
+    w[0] = 0xE59F103Cu;   /* ldr r1,[pc,#60]  -> flag   */
+    w[1] = 0xE5D12000u;   /* ldrb r2,[r1]               */
+    w[2] = 0xE3520000u;   /* cmp r2,#0                  */
+    w[3] = 0x0A000007u;   /* beq notouch  (w[12])       */
+    w[4] = 0xE3A03000u;   /* mov r3,#0                  */
+    w[5] = 0xE5843028u;   /* str r3,[r4,#0x28]          */
+    w[6] = 0xE584302Cu;   /* str r3,[r4,#0x2c]          */
+    w[7] = 0xE5942020u;   /* ldr r2,[r4,#0x20] (token)  */
+    w[8] = 0xE59F3020u;   /* ldr r3,[pc,#32]  -> slot   */
+    w[9] = 0xE5832000u;   /* str r2,[r3]                */
+    w[10] = 0xE3A00001u;  /* mov r0,#1                  */
+    w[11] = 0xE12FFF1Eu;  /* bx lr                      */
+    w[12] = 0xE59F300Cu;  /* notouch: ldr r3,[pc,#12]   */
+    w[13] = 0xE3A02000u;  /* mov r2,#0                  */
+    w[14] = 0xE5832000u;  /* str r2,[r3]                */
+    w[15] = 0xE3A00000u;  /* mov r0,#0                  */
+    w[16] = 0xE12FFF1Eu;  /* bx lr                      */
+    memcpy(&w[17], &g_touch_flag_addr, 4);
+    memcpy(&w[18], &slot, 4);
+    int32_t off7 = (int32_t)((int64_t)c3 - (int64_t)(0x14b0a8 + 8));
+    uint32_t insn7 = 0xEA000000u | ((uint32_t)(off7 >> 2) & 0xFFFFFFu);
+    memcpy(g_guest_mem->arena + 0x14b0a8, &insn7, 4);
+    LOGI(TAG, "touch active: publish s_elementByTouch (cave %08x)", c3);
+    return;
+  }
   if (mode && mode[0] == '6') {
     /* Hook CTouchElement::Update at 0x14b5b8: the element's finger id follows
      * the synthetic touch state (0 while pressed, -1 otherwise), so the
