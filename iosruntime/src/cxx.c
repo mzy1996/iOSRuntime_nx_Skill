@@ -43,6 +43,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #define TAG "cxx"
 
@@ -1954,12 +1955,147 @@ typedef struct CxxImport {
  * hle_register() only adds an underscore when one is missing, so these pass
  * through unchanged.
  */
+/* b2Vec2::Normalize(): this in r0, returns the length as float bits. */
+static uint32_t h_b2_normalize(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+  (void)c; (void)a1; (void)a2; (void)a3;
+  uint32_t px = 0, py = 0;
+  if (!gmem_read(g_guest_mem, a0, &px, 4) || !gmem_read(g_guest_mem, a0 + 4, &py, 4)) return 0;
+  float x, y, len, inv;
+  memcpy(&x, &px, 4);
+  memcpy(&y, &py, 4);
+  len = sqrtf(x * x + y * y);
+  if (len < 1.19209290e-7f) return 0;
+  inv = 1.0f / len;
+  x *= inv;
+  y *= inv;
+  memcpy(&px, &x, 4);
+  memcpy(&py, &y, 4);
+  gmem_write(g_guest_mem, a0, &px, 4);
+  gmem_write(g_guest_mem, a0 + 4, &py, 4);
+  memcpy(&px, &len, 4);
+  return px;
+}
+
+/* b2BroadPhase::InRange(const b2AABB&): debug bounds check; true. */
+static uint32_t h_b2_inrange(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+  (void)c; (void)a0; (void)a1; (void)a2; (void)a3;
+  return 1;
+}
+
+/* b2Mat22::Set(float angle): col1=(cos,sin), col2=(-sin,cos). */
+static uint32_t h_b2_mat_set(Cpu *c, uint32_t m, uint32_t angle_bits, uint32_t a2,
+                             uint32_t a3) {
+  (void)c; (void)a2; (void)a3;
+  float a;
+  memcpy(&a, &angle_bits, 4);
+  float sn = sinf(a), cs = cosf(a);
+  float v[4] = {cs, sn, -sn, cs};
+  gmem_write(g_guest_mem, m, v, sizeof v);
+  return m;
+}
+
+/* b2Mat22::Solve(const b2Vec2& b) -> b2Vec2 (sret in r0). */
+static uint32_t h_b2_mat_solve(Cpu *c, uint32_t dst, uint32_t self, uint32_t bptr,
+                               uint32_t a3) {
+  (void)c; (void)a3;
+  float m[4], b[2], out[2];
+  if (!gmem_read(g_guest_mem, self, m, sizeof m) || !gmem_read(g_guest_mem, bptr, b, sizeof b))
+    return dst;
+  float det = m[0] * m[3] - m[2] * m[1];
+  if (det != 0.0f) det = 1.0f / det;
+  out[0] = det * (m[3] * b[0] - m[2] * b[1]);
+  out[1] = det * (m[0] * b[1] - m[1] * b[0]);
+  gmem_write(g_guest_mem, dst, out, sizeof out);
+  return dst;
+}
+
+/* b2Clamp(const b2Vec2& a, const b2Vec2& low, const b2Vec2& high) -> b2Vec2
+ * (sret in r0). */
+static uint32_t h_b2_clamp(Cpu *c, uint32_t dst, uint32_t a, uint32_t low, uint32_t high) {
+  (void)c;
+  float av[2], lo[2], hi[2];
+  if (!gmem_read(g_guest_mem, a, av, sizeof av) || !gmem_read(g_guest_mem, low, lo, sizeof lo) ||
+      !gmem_read(g_guest_mem, high, hi, sizeof hi))
+    return dst;
+  float out[2];
+  for (int i = 0; i < 2; i++) {
+    float v = av[i];
+    if (v < lo[i]) v = lo[i];
+    if (v > hi[i]) v = hi[i];
+    out[i] = v;
+  }
+  gmem_write(g_guest_mem, dst, out, sizeof out);
+  return dst;
+}
+
+/* b2BodyDef::b2BodyDef(): zero and apply the Box2D 2.1 defaults. */
+static uint32_t h_b2_bodydef(Cpu *c, uint32_t self, uint32_t a1, uint32_t a2, uint32_t a3) {
+  (void)c; (void)a1; (void)a2; (void)a3;
+  uint8_t buf[52];
+  memset(buf, 0, sizeof buf);
+  buf[36] = 1; /* allowSleep */
+  buf[37] = 1; /* isAwake */
+  buf[40] = 1; /* isActive */
+  float one = 1.0f;
+  memcpy(buf + 48, &one, 4); /* inertiaScale */
+  gmem_write(g_guest_mem, self, buf, sizeof buf);
+  return self;
+}
+
+/* b2Abs(const b2Mat22&) -> b2Mat22.  AAPCS returns the 16-byte composite
+ * through a hidden pointer in r0 (sret), so args shift by one. */
+static uint32_t h_b2_abs_mat(Cpu *c, uint32_t dst, uint32_t m, uint32_t a2, uint32_t a3) {
+  (void)c; (void)a2; (void)a3;
+  float v[4];
+  if (!gmem_read(g_guest_mem, m, v, sizeof v)) return dst;
+  for (int i = 0; i < 4; i++) { float a = v[i]; v[i] = a < 0 ? -a : a; }
+  gmem_write(g_guest_mem, dst, v, sizeof v);
+  return dst;
+}
+
+/* b2Mul(const b2Mat22& A, const b2Mat22& B) -> b2Mat22 (sret in r0). */
+static uint32_t h_b2_mul_mat(Cpu *c, uint32_t dst, uint32_t a, uint32_t b, uint32_t a3) {
+  (void)c; (void)a3;
+  float A[4], B[4], C[4];
+  if (!gmem_read(g_guest_mem, a, A, sizeof A) || !gmem_read(g_guest_mem, b, B, sizeof B))
+    return dst;
+  C[0] = A[0] * B[0] + A[2] * B[1];
+  C[1] = A[1] * B[0] + A[3] * B[1];
+  C[2] = A[0] * B[2] + A[2] * B[3];
+  C[3] = A[1] * B[2] + A[3] * B[3];
+  gmem_write(g_guest_mem, dst, C, sizeof C);
+  return dst;
+}
+
+/* b2Mul(const b2XForm&, const b2Vec2&) -> b2Vec2 (returned in r0:r1).
+ * b2XForm = { b2Vec2 col1; b2Vec2 col2; b2Vec2 position; } (20 bytes). */
+static uint32_t h_b2_mul(Cpu *c, uint32_t dst, uint32_t xf, uint32_t v, uint32_t a3) {
+  (void)c; (void)a3;
+  float m[5], p[2], out[2];
+  if (!gmem_read(g_guest_mem, xf, m, sizeof m) || !gmem_read(g_guest_mem, v, p, sizeof p))
+    return dst;
+  out[0] = m[0] * p[0] + m[2] * p[1] + m[4];
+  out[1] = m[1] * p[0] + m[3] * p[1] + m[5];
+  gmem_write(g_guest_mem, dst, out, sizeof out);
+  return dst;
+}
+
 static uint32_t h_ret_true(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
   (void)c; (void)a0; (void)a1; (void)a2; (void)a3;
   return 1;
 }
 static const CxxImport k_code_imports[] = {
     {"__ZNK6b2AABB7IsValidEv", h_ret_true},
+    {"__ZN6b2Vec29NormalizeEv", h_b2_normalize},
+    {"__Z5b2MulRK7b2XFormRK6b2Vec2", h_b2_mul},
+    {"__Z5b2AbsRK7b2Mat22", h_b2_abs_mat},
+    {"__ZNK12b2BroadPhase7InRangeERK6b2AABB", h_b2_inrange},
+    {"__ZN7b2Mat223SetEf", h_b2_mat_set},
+    {"__ZNK7b2Mat225SolveERK6b2Vec2", h_b2_mat_solve},
+    {"__Z7b2ClampRK6b2Vec2S1_S1_", h_b2_clamp},
+    {"__ZN9b2BodyDefC2Ev", h_b2_bodydef},
+    {"__ZN9b2BodyDefC1Ev", h_b2_bodydef},
+    {"__Z5b2MulRK7b2Mat22S1_", h_b2_mul_mat},
     /* 1. new / delete */
     {"__Znwm", h_new},
     {"__Znam", h_new},

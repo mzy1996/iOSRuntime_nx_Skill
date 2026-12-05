@@ -781,6 +781,30 @@ bool swgl_present(void) {
               fwrite(&n, 4, 1, df);
               if (arr && n < 8192 && arr + n * 4 <= g_guest_mem->size)
                 fwrite(g_guest_mem->arena + arr, 4, n, df);
+              /* Dump the module entries for glyph 1 and glyph 945 (the CJK
+               * index used by the captions) for both possible entry sizes. */
+              {
+                uint32_t spr0 = 0;
+                memcpy(&spr0, g_guest_mem->arena + addr + 0x14, 4);
+                if (spr0 && spr0 + 0x64 <= g_guest_mem->size) {
+                  uint32_t base44 = 0, flags60 = 0;
+                  memcpy(&base44, g_guest_mem->arena + spr0 + 0x44, 4);
+                  memcpy(&flags60, g_guest_mem->arena + spr0 + 0x60, 4);
+                  uint32_t marker = 0xFFFFFFF4u;
+                  fwrite(&marker, 4, 1, df);
+                  fwrite(&base44, 4, 1, df);
+                  fwrite(&flags60, 4, 1, df);
+                  uint32_t idxs[2] = {1u, 945u};
+                  for (int ii = 0; ii < 2; ii++) {
+                    uint32_t off4 = base44 + idxs[ii] * 4;
+                    uint32_t off7 = base44 + idxs[ii] * 7;
+                    if (off4 + 14 <= g_guest_mem->size)
+                      fwrite(g_guest_mem->arena + off4, 1, 14, df);
+                    if (off7 + 14 <= g_guest_mem->size)
+                      fwrite(g_guest_mem->arena + off7, 1, 14, df);
+                  }
+                }
+              }
               /* Also dump the font's CSSprite ([font+0x14]) and its texture
                * pointers so a missing atlas is visible offline. */
               {

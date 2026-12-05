@@ -406,6 +406,36 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
             }
           }
         }
+        /* ZI_WSTACK=1: log the first four stack words of the watch hit. */
+        if (getenv("ZI_WSTACK") && g_guest_mem) {
+          uint32_t sp = c->r[13];
+          uint32_t w[4] = {0, 0, 0, 0};
+          void *hp = g2h(g_guest_mem, sp);
+          if (hp) memcpy(w, hp, sizeof w);
+          LOGW("cpu", "  stack: %08x %08x %08x %08x", w[0], w[1], w[2], w[3]);
+        }
+        /* ZI_WPTR=<reg>: log the UTF-32 string pointed at by that register. */
+        {
+          const char *wp = getenv("ZI_WPTR");
+          if (wp && g_guest_mem) {
+            int r = (int)strtol(wp, NULL, 0);
+            if (r < 0 || r > 15) r = 1;
+            gaddr p0 = c->r[r];
+            char buf[256];
+            int off = 0;
+            buf[0] = 0;
+            for (int i = 0; i < 16 && p0; i++) {
+              void *cp = g2h(g_guest_mem, p0 + (gaddr)i * 4);
+              uint32_t ch = 0;
+              if (!cp) break;
+              memcpy(&ch, cp, 4);
+              if (!ch) break;
+              off += snprintf(buf + off, sizeof(buf) - (size_t)off, "%x ", ch);
+              if (off > 200) break;
+            }
+            LOGW("cpu", "  wptr[r%d]=%s", r, buf);
+          }
+        }
         /* ZI_WSTR=<reg>: log the irr::core::string<wchar_t> held in that
          * register ({data,len,...}: data at +0, used at +8). */
         {

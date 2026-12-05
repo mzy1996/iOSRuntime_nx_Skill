@@ -752,6 +752,36 @@ while Latin glyphs from the same font family do.  The remaining suspects are
 the per-module texture page bits (`CSSprite::PaintFModule` packs page/alpha bits
 from the module entry) and the per-module UV/rect data for the CJK pages.
 
+### Round 20: the playable level loads and renders
+
+Root cause of the level-load abort was a chain of missing Box2D entry points,
+not corrupt level data.  The runtime now implements:
+
+| import | implementation |
+|---|---|
+| `b2Vec2::Normalize` | length + in-place normalisation, float bits in r0 |
+| `b2Mul(b2XForm, b2Vec2)` | transform a point (sret) |
+| `b2Abs(b2Mat22)`, `b2Mul(b2Mat22, b2Mat22)` | 2x2 matrix helpers (sret) |
+| `b2Mat22::Set(float)`, `b2Mat22::Solve(b2Vec2)` | rotation matrix, 2x2 solve (sret) |
+| `b2BodyDef::b2BodyDef()` | Box2D 2.1 defaults |
+| `b2BroadPhase::InRange(b2AABB)` | debug bounds check, returns true |
+| `b2Clamp(b2Vec2, b2Vec2, b2Vec2)` | component-wise clamp (sret) |
+
+With these, `ZI_SELECT_LANG=509` + `ZI_START_ACTION=102` loads the first level
+instead of aborting: the process exits 0, and the frames show the 3D street
+scene (buildings, trees, ground) with the HUD blood overlay.  The level loads
+through `data.pack` texture streaming; the software renderer presents roughly
+0.5 fps in this configuration (69 frames over the 8000-iteration budget), which
+is the next performance target.
+
+The earlier Box2D assertions are gone: `ComputeOBB` (degenerate polygon),
+`b2Shape::CreateProxy` (`inRange`) and `b2PairManager::AddPair` (pair
+exhaustion) were all caused by a missing import returning 0.
+
+Still open: the main-menu button captions are blank for CJK (glyph modules
+draw nothing while Latin text from the same font renders), and the audio
+decoder getters are unimplemented.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
@@ -767,6 +797,6 @@ from the module entry) and the per-module UV/rect data for the CJK pages.
 
 | Artifact | Size | Validation |
 |---|---|---|
-| `build_nx/zombieinfection.nro` (deploy to `sdmc:/switch/zombieinfection_nx/`) | 789 122 B | `tests/check_nro.py`: NRO0 magic, 3 segments, ASET, NACP "Zombie Infection" |
+| `build_nx/zombieinfection.nro` (deploy to `sdmc:/switch/zombieinfection_nx/`) | 793 218 B | `tests/check_nro.py`: NRO0 magic, 3 segments, ASET, NACP "Zombie Infection" |
 | `build_nx/smoke.nro` | 246 867 B | platform smoke test |
 | `build_host_dev/zombie.exe` | — | boots the guest as described above |
