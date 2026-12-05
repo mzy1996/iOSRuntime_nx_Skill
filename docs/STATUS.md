@@ -897,6 +897,21 @@ the registry update and the touch.  Next: find where the array is filled (the
 `vector<CTouchElement*>` push_back site) or enumerate elements another way (for
 example by scanning the heap for the CTouchElement layout).
 
+### Round 28-31: code-cave activation (does not work yet)
+
+`ZI_TOUCH_ACTIVE=1` allocates a small ARM cave in guest memory and patches
+`CTouchElement::IsActive` (0x14b0a8) to jump to it.  The cave was meant to
+return 1 while a synthetic touch is down and to write the element's finger id
+(`[element+0x28] = 0`), so that `IsTouchInsideElement` can index
+`s_touchCurrentX/Y`.
+
+Result: the game aborts early (exit 2816, ~4 s in, before any menu) even with
+no synthetic tap, so the patch itself is wrong - most likely because `IsActive`
+is not always called with a real `CTouchElement*` in r0, and the cave's
+`str r2,[r0,#0x28]` then corrupts unrelated memory.  The cave is disabled by
+default and left in place for the next attempt, which should validate `r0`
+against the element registry (or check `s_elementByTouch` first) before writing.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

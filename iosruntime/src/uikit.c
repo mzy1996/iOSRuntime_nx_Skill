@@ -1317,10 +1317,54 @@ static void ui_assign_touch_element(void) {
   }
 }
 
+/* --------------------------------------------------- touch activation cave */
+/* CTouchElement::IsActive's real body requires s_elementByTouch[id] to point
+ * at the element, but nothing in the guest fills that table for a fresh touch.
+ * For a single pointer we can do better: make IsActive report "a touch is
+ * down" while our synthetic press is active, and let the element's own
+ * IsTouchInsideElement() decide which control is hit.  The cave is a few ARM
+ * instructions placed in guest memory:
+ *     ldr r0, [pc, #4]   ; flag address (cave+12)
+ *     bx  lr
+ *     <pad>
+ *     .word cave+16      ; the flag byte itself
+ */
+static gaddr g_touch_flag_addr;
+
+static void install_touch_cave(void) {
+  if (!g_guest_mem || g_touch_flag_addr) return;
+  gaddr cave = gmem_alloc(g_guest_mem, 0x100);
+  if (!cave) {
+    LOGW(TAG, "touch cave: allocation failed");
+    return;
+  }
+  uint32_t *code = (uint32_t *)g2h(g_guest_mem, cave);
+  code[0] = 0xE59F1020u;  /* ldr  r1, [pc, #32]   ; flag address       */
+  code[1] = 0xE5D12000u;  /* ldrb r2, [r1]        ; touching?          */
+  code[2] = 0xE3520000u;  /* cmp  r2, #0                              */
+  code[3] = 0x0A000003u;  /* beq  no_touch                            */
+  code[4] = 0xE3A02000u;  /* mov  r2, #0                              */
+  code[5] = 0xE5802028u;  /* str  r2, [r0, #0x28] ; element finger 0  */
+  code[6] = 0xE3A00001u;  /* mov  r0, #1                              */
+  code[7] = 0xE12FFF1Eu;  /* bx   lr                                  */
+  code[8] = 0xE3A00000u;  /* no_touch: mov r0, #0                     */
+  code[9] = 0xE12FFF1Eu;  /* bx   lr                                  */
+  uint32_t flag = cave + 40;
+  memcpy(&code[10], &flag, 4);
+  g_touch_flag_addr = cave + 16;
+  g_guest_mem->arena[g_touch_flag_addr] = 0;
+  /* Patch CTouchElement::IsActive to branch to the cave. */
+  int32_t off = (int32_t)((int64_t)cave - (int64_t)(0x14b0a8 + 8));
+  uint32_t insn = 0xEA000000u | ((uint32_t)(off >> 2) & 0x00FFFFFFu);
+  memcpy(g_guest_mem->arena + 0x14b0a8, &insn, 4);
+  LOGI(TAG, "touch cave at %08x (flag %08x)", cave, g_touch_flag_addr);
+}
+
 static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_t principal,
                                    uint32_t delegate_class) {
   (void)argc; (void)argv; (void)principal; (void)delegate_class;
   LOGI(TAG, "UIApplicationMain starting");
+  if (getenv("ZI_TOUCH_ACTIVE") && g_guest_mem) install_touch_cave();
   if (getenv("ZI_FORCE_TOUCHID") && g_guest_mem) {
     /* Diagnostic: in CTouchElement::Update force the element's finger id to
      * 0 instead of taking the "no touch" early exit (0x14b5b8/0x14b5bc). */
@@ -1482,12 +1526,14 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     }
     if (in.touch_active && !prev_touch) {
       ui_touch_deliver(0, in.touch_x, in.touch_y);
+      if (g_touch_flag_addr) g_guest_mem->arena[g_touch_flag_addr] = 1;
       if (getenv("ZI_ASSIGN_ELEMENTS")) ui_assign_touch_element();
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("down", in.touch_x, in.touch_y);
     } else if (in.touch_active && (in.touch_x != prev_x || in.touch_y != prev_y)) {
       ui_touch_deliver(1, in.touch_x, in.touch_y);
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("move", in.touch_x, in.touch_y);
     } else if (!in.touch_active && prev_touch) {
+      if (g_touch_flag_addr) g_guest_mem->arena[g_touch_flag_addr] = 0;
       ui_touch_deliver(3, prev_x, prev_y);
       if (getenv("ZI_ASSIGN_ELEMENTS")) ui_release_touch_element();
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("up", prev_x, prev_y);
