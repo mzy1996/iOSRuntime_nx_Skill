@@ -1119,6 +1119,23 @@ start action at 8.4 s, and the 3D street scene renders
 This is the practical way to play the build today, because the menu-click path
 still hits the bad dispatch target discussed above.
 
+### Round 44: what the button's update returns
+
+Watching the exit of `VisualControlButton::Update` (0x1471cc) over a whole run
+gives 12072 hits; every one returns **0xfffe1dc0** (-123456), not -1.
+`IMenu::Update` treats anything that is not -1 as an action id and forwards it
+to `OnControlAction`, so the menu is being handed -123456 on every update, which
+is clearly not a real action.  The value also looks like a *hit-test result*
+rather than an action.
+
+This suggests the button's Update is being driven through the wrong entry (or
+the return value is being clobbered by our patch), so the menu never sees a
+valid action for "New Game".
+
+Next: compare with a run where the button is *not* pressed (does it also return
+-123456?) to decide whether the value comes from our touch patch or is the
+engine's normal "no action" value.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
