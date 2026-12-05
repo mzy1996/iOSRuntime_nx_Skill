@@ -1226,6 +1226,19 @@ few parsed child values with the file contents - that will show whether the
 stream is being read at the wrong offset/size (which in turn points at a read
 helper of ours) or whether the value is genuine data.
 
+### Round 51: the bad grid pointer is deterministic, not heap overflow
+
+Changing the `b2BodyDef` stub from 52 to 48 bytes (a suspected overrun of the
+caller's stack) did **not** change anything: the level still faults at exactly
+`addr=c53049ef`, the same value every run.  A deterministic bad pointer rules
+out incidental heap/stack corruption and points at the **level data stream**:
+the same bytes are parsed the same way into the same wrong pointer.
+
+So the next step is the stream itself: instrument `DataStream::ReadShort` /
+`ReadByte` (0x70690 / 0x7055c) during a level load and check the read positions
+against the file, looking for a shifted or short read that would make the grid
+deserialiser consume the wrong bytes.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

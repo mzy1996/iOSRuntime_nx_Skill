@@ -2031,13 +2031,17 @@ static uint32_t h_b2_clamp(Cpu *c, uint32_t dst, uint32_t a, uint32_t low, uint3
 /* b2BodyDef::b2BodyDef(): zero and apply the Box2D 2.1 defaults. */
 static uint32_t h_b2_bodydef(Cpu *c, uint32_t self, uint32_t a1, uint32_t a2, uint32_t a3) {
   (void)c; (void)a1; (void)a2; (void)a3;
-  uint8_t buf[52];
+  /* Box2D 2.1 b2BodyDef: type, position, angle, velocities, damping, five
+   * bools (padded), userData, inertiaScale - 48 bytes in this build.  Writing
+   * the wrong size clobbers whatever follows the definition on the caller's
+   * stack, which showed up later as a corrupted level-grid pointer. */
+  uint8_t buf[48];
   memset(buf, 0, sizeof buf);
   buf[36] = 1; /* allowSleep */
   buf[37] = 1; /* isAwake */
   buf[40] = 1; /* isActive */
   float one = 1.0f;
-  memcpy(buf + 48, &one, 4); /* inertiaScale */
+  memcpy(buf + 44, &one, 4); /* inertiaScale */
   gmem_write(g_guest_mem, self, buf, sizeof buf);
   return self;
 }
