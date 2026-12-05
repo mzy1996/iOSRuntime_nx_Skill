@@ -532,6 +532,10 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
     g_misses++;
     if (g_misses < 200 || (g_misses % 500) == 0) {
       LOGW(TAG, "unrecognized selector -[%s %s] (recv %08x)", objc_class_name(cls), selname, recv);
+      if (!strcmp(selname, "initWithFormat:"))
+        LOGW(TAG, "  format string: '%s'", guest_str(a2) ? guest_str(a2) : "?");
+      if (!strcmp(selname, "detachNewThreadSelector:toTarget:withObject:"))
+        LOGW(TAG, "  thread selector: %s", objc_selector_name(a2));
     }
     return 0;
   }

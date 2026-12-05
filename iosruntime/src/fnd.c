@@ -661,6 +661,141 @@ static uint32_t str_writefile(Cpu *c, uint32_t self, uint32_t s, uint32_t path, 
   fclose(f);
   return 1;
 }
+/* Minimal printf-style formatter for -[NSString initWithFormat:...].  The
+ * argument cursor follows AAPCS: r0..r3 then the caller's stack, with 64-bit
+ * values aligned to an even index. */
+typedef struct {
+  Cpu *c;
+  int next;
+} FmtCursor;
+static uint32_t fmt_word(FmtCursor *f) { return cpu_arg(f->c, f->next++); }
+static uint64_t fmt_dword(FmtCursor *f) {
+  if (f->next & 1) f->next++;
+  uint32_t lo = cpu_arg(f->c, f->next++);
+  uint32_t hi = cpu_arg(f->c, f->next++);
+  return (uint64_t)lo | ((uint64_t)hi << 32);
+}
+static void fmt_append(char **out, size_t *len, size_t *cap, const char *text, size_t n) {
+  if (*len + n + 1 > *cap) {
+    size_t want = (*len + n + 1) * 2;
+    char *nb = (char *)realloc(*out, want);
+    if (!nb) return;
+    *out = nb;
+    *cap = want;
+  }
+  memcpy(*out + *len, text, n);
+  *len += n;
+  (*out)[*len] = 0;
+}
+static uint32_t str_init_format(Cpu *c, uint32_t self, uint32_t s, uint32_t fmt, uint32_t a3) {
+  (void)self; (void)s; (void)a3;
+  const char *f = string_data(fmt, NULL);
+  if (!f) f = "";
+  char *out = (char *)malloc(128);
+  size_t len = 0, cap = 128;
+  if (!out) return 0;
+  out[0] = 0;
+  FmtCursor cur = {c, 3};
+  for (const char *p = f; *p;) {
+    if (*p != '%') {
+      fmt_append(&out, &len, &cap, p, 1);
+      p++;
+      continue;
+    }
+    p++;
+    if (*p == '%') { fmt_append(&out, &len, &cap, "%", 1); p++; continue; }
+    /* flags/width/precision are accepted and ignored, except that '*' would
+     * consume an argument (the game does not use it). */
+    while (*p && strchr("-+ 0#0123456789.", *p)) p++;
+    if (*p == 'l' || *p == 'z' || *p == 'h') p++;
+    if (*p == 'l') p++;
+    char spec = *p ? *p++ : '?';
+    char tmp[64];
+    switch (spec) {
+      case 'd':
+      case 'i': {
+        int v = (int)fmt_word(&cur);
+        snprintf(tmp, sizeof tmp, "%d", v);
+        fmt_append(&out, &len, &cap, tmp, strlen(tmp));
+        break;
+      }
+      case 'u': {
+        unsigned v = fmt_word(&cur);
+        snprintf(tmp, sizeof tmp, "%u", v);
+        fmt_append(&out, &len, &cap, tmp, strlen(tmp));
+        break;
+      }
+      case 'x':
+      case 'X': {
+        unsigned v = fmt_word(&cur);
+        snprintf(tmp, sizeof tmp, spec == 'x' ? "%x" : "%X", v);
+        fmt_append(&out, &len, &cap, tmp, strlen(tmp));
+        break;
+      }
+      case 'c': {
+        char ch = (char)fmt_word(&cur);
+        fmt_append(&out, &len, &cap, &ch, 1);
+        break;
+      }
+      case 's': {
+        gaddr ga = (gaddr)fmt_word(&cur);
+        const char *str = ga ? (const char *)g2h(g_guest_mem, ga) : NULL;
+        if (!str) str = "(null)";
+        fmt_append(&out, &len, &cap, str, strlen(str));
+        break;
+      }
+      case '@': {
+        gaddr obj = (gaddr)fmt_word(&cur);
+        const char *desc = obj ? string_data(obj, NULL) : NULL;
+        if (!desc) desc = "(null)";
+        fmt_append(&out, &len, &cap, desc, strlen(desc));
+        break;
+      }
+      case 'f':
+      case 'g': {
+        double dv;
+        uint64_t bits = fmt_dword(&cur);
+        memcpy(&dv, &bits, sizeof dv);
+        snprintf(tmp, sizeof tmp, spec == 'f' ? "%f" : "%g", dv);
+        fmt_append(&out, &len, &cap, tmp, strlen(tmp));
+        break;
+      }
+      default:
+        fmt_append(&out, &len, &cap, "%", 1);
+        fmt_append(&out, &len, &cap, &spec, 1);
+        break;
+    }
+  }
+  uint32_t g = host_nsstring(out);
+  free(out);
+  return g;
+}
+/* The online SDK starts a 'sendInfo' thread; a synchronous no-op is fine
+ * offline (the thread only talks to Gameloft's servers). */
+static uint32_t thread_detach(Cpu *c, uint32_t cls, uint32_t sel, uint32_t a2, uint32_t a3) {
+  (void)c; (void)cls; (void)sel; (void)a2; (void)a3;
+  return 0;
+}
+static uint32_t str_isabsolute(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  uint32_t l;
+  const char *src = string_data(self, &l);
+  return (src && src[0] == '/') ? 1 : 0;
+}
+/* writeToFile:atomically:encoding:error: - the error out-parameter is ignored
+ * (nil is an acceptable value for it). */
+static uint32_t str_writefile_err(Cpu *c, uint32_t self, uint32_t s, uint32_t path, uint32_t atom) {
+  (void)c; (void)s; (void)atom;
+  uint32_t l;
+  const char *src = string_data(self, &l);
+  char pbuf[1024], hpath[1024];
+  host_cstr(path, pbuf, sizeof(pbuf));
+  FILE *f = fopen(plat_path(pbuf, hpath, sizeof(hpath)), "wb");
+  if (!f) return 0;
+  fwrite(src, 1, strlen(src), f);
+  fclose(f);
+  return 1;
+}
 static uint32_t str_pathcomponent(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
   (void)c; (void)s; (void)a2; (void)a3;
   uint32_t l;
@@ -820,6 +955,7 @@ static const ObjcMethod m_nsstring[] = {
     {"initWithCString:", str_init_utf8},
     {"initWithCString:encoding:", str_init_utf8},
     {"initWithString:", str_init_string},
+    {"initWithFormat:", str_init_format},
     {"rangeOfString:options:", str_rangeof_opts_stret},
     {"length", str_length},
     {"UTF8String", str_utf8},
@@ -849,6 +985,8 @@ static const ObjcMethod m_nsstring[] = {
     {"stringByTrimmingCharactersInSet:", str_trim},
     {"dataUsingEncoding:", str_datavalue},
     {"writeToFile:atomically:", str_writefile},
+    {"writeToFile:atomically:encoding:error:", str_writefile_err},
+    {"isAbsolutePath", str_isabsolute},
     {"lastPathComponent", str_pathcomponent},
     {"stringByDeletingLastPathComponent", str_pathdeletinglast},
     {"stringByDeletingPathExtension", str_pathdeletingext},
@@ -1696,6 +1834,7 @@ static uint32_t thread_ismain(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, ui
 static const ObjcMethod m_nsthread[] = {{"isMainThread", thread_ismain}};
 static const ObjcMethod m_nsthread_class[] = {
     {"currentThread", thread_current}, {"mainThread", thread_current},
+    {"detachNewThreadSelector:toTarget:withObject:", thread_detach},
     {"sleepForTimeInterval:", thread_sleep},
 };
 

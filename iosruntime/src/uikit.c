@@ -1139,6 +1139,15 @@ static void ui_touch_init(void) {
 
 /* Deliver one touch phase to the first responder that implements it. */
 static void ui_touch_deliver(int phase, int x, int y) {
+  /* Each gesture gets its own UITouch object, like UIKit (and like the Vita
+   * port): the guest identifies touches by object. */
+  if (phase == 0 && g_cls_uitouch) {
+    gaddr fresh = objc_new_object(g_cls_uitouch, 0);
+    if (fresh) {
+      g_touch_obj = fresh;
+      if (g_touch_set) ((HostSet *)g2h(g_guest_mem, g_touch_set))->item = fresh;
+    }
+  }
   HostTouch *t = touch_of(g_touch_obj);
   static const char *const names[5] = {"touchesBegan:withEvent:", "touchesMoved:withEvent:",
                                        "touchesMoved:withEvent:", "touchesEnded:withEvent:",
@@ -1241,6 +1250,12 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     LOGI(TAG, "sending applicationDidFinishLaunching: to delegate");
     uint32_t args[1] = {g_app};
     objc_call(c, g_delegate, sel, 1, args);
+    /* UIKit lays out the GL view once the window becomes visible: the guest's
+     * -layoutSubviews creates/refreshes the framebuffer and the viewport. */
+    if (g_glview && objc_responds(g_glview, objc_selector("layoutSubviews"))) {
+      LOGI(TAG, "sending -[EAGLView layoutSubviews]");
+      objc_call(c, g_glview, objc_selector("layoutSubviews"), 0, NULL);
+    }
     {
       /* Diagnostic: ZI_CALL_AFTER_LAUNCH=<hex> enters a guest function right
        * after the delegate returns, to test startup paths in isolation. */
@@ -1336,8 +1351,12 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
         }
       }
     }
+    /* Taps are scheduled on *presented* frames: the run-loop iteration count
+     * races ahead while the game is still loading, so loop frames are useless
+     * to target the menu. */
+    long presented = (long)plat_frame_count();
     for (int ti = 0; ti < ntaps; ti++) {
-      if (taps[ti].done || frames != (uint64_t)taps[ti].frame) continue;
+      if (taps[ti].done || presented < taps[ti].frame) continue;
       taps[ti].done = true;
       LOGI(TAG, "auto tap #%d at (%d,%d)", ti, taps[ti].x, taps[ti].y);
       hold_until = (long)frames + tap_hold - 1;

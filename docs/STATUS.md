@@ -516,6 +516,46 @@ Drilling further with register/memory watchpoints settled several things:
   768x1024 screen rect by its constructor) are never updated by a tap, which is
   where the next investigation should start.
 
+### Round 2: where the touch actually dies
+
+The Vita port in `work/Zombie-Infection-vita` (`source/uikit.c`) documents the
+contract: touches are delivered as `UITouch` objects in **portrait view
+coordinates** and the game converts them to its landscape UI space.  Its
+`to_view()` for orientation 3 is `(VIEW_W - ly, lx)`, i.e. the 中文 entry at
+landscape `(610, 327)` must arrive as view `(441, 610)` - which is what the
+`ZI_TAPS` sweeps now send (taps are scheduled on *presented* frames, because the
+run-loop iteration counter races ahead during loading).
+
+With that, the full chain was traced with watchpoints:
+
+* `-[EAGLView touchesBegan:]` -> `TouchScreenIPhone` queue (type 0 for begin,
+  1 for end, 2 for move) -> engine update drains it -> `0x72520` builds a
+  0x34-byte event and inserts it into the touch screen's event map -> a second
+  insert at `0x71fd4` initialises the touch node.
+* The game's own button update (`0x5a058`) calls the touch screen's hit test
+  (`0x716a4`) with the button rect and expects the touch id, or -1.  It always
+  gets **-1**: the tree that the hit test walks (`[screen+0x10]`) is still the
+  empty sentinel, while the insert writes the *event* map (`[screen+0xc]`).
+  Forcing the hit test to return 1 with a temporary guest patch did not change
+  the screen either, so the language menu is not driven by that path alone.
+
+Also improved this round (fidelity, all verified by boot):
+
+* `-[EAGLView layoutSubviews]` is now sent once after
+  `applicationDidFinishLaunching:`, as the Vita port does - the guest's
+  implementation creates/refreshes the framebuffer and may set the viewport.
+* Each gesture gets a fresh `UITouch` object (UIKit identity semantics).
+* `-initWithFormat:` (printf-style), `-isAbsolutePath`,
+  `-writeToFile:atomically:encoding:error:` and
+  `+[NSThread detachNewThreadSelector:toTarget:withObject:]` are implemented;
+  the game now writes its `dateI` file instead of failing the save path
+  (`dateI` currently contains `1970-01-01 00:00:00` because the guest clock
+  starts at the epoch).
+
+The next step is the touch map itself: find what populates `[screen+0x10]`
+(the "is touched" tree) on a device, or locate the menu's real input path
+(the language menu may be a `bsprite` scene with its own polling code).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
@@ -531,6 +571,6 @@ Drilling further with register/memory watchpoints settled several things:
 
 | Artifact | Size | Validation |
 |---|---|---|
-| `build_nx/zombieinfection.nro` (deploy to `sdmc:/switch/zombieinfection_nx/`) | 780 930 B | `tests/check_nro.py`: NRO0 magic, 3 segments, ASET, NACP "Zombie Infection" |
+| `build_nx/zombieinfection.nro` (deploy to `sdmc:/switch/zombieinfection_nx/`) | 785 026 B | `tests/check_nro.py`: NRO0 magic, 3 segments, ASET, NACP "Zombie Infection" |
 | `build_nx/smoke.nro` | 246 867 B | platform smoke test |
 | `build_host_dev/zombie.exe` | — | boots the guest as described above |
