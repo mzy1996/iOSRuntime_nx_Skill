@@ -1954,7 +1954,12 @@ typedef struct CxxImport {
  * hle_register() only adds an underscore when one is missing, so these pass
  * through unchanged.
  */
+static uint32_t h_ret_true(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+  (void)c; (void)a0; (void)a1; (void)a2; (void)a3;
+  return 1;
+}
 static const CxxImport k_code_imports[] = {
+    {"__ZNK6b2AABB7IsValidEv", h_ret_true},
     /* 1. new / delete */
     {"__Znwm", h_new},
     {"__Znam", h_new},

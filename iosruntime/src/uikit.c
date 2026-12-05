@@ -1446,7 +1446,6 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
               uint32_t args[3] = {menu, 0, (uint32_t)action};
               LOGI(TAG, "ZI_START_ACTION: menu=%08x action=%ld", menu, action);
               cpu_call(c, 0x1625d8, 3, args);
-              g_sel_menu = menu;
             }
           }
         }
