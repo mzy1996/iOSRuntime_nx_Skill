@@ -1212,6 +1212,20 @@ looks like floating-point bits, the same signature as earlier corruptions).
 Next: find which allocation supplies the grid nodes and whether the node array
 is overrun (a `new[]`/`memset` size mismatch would fit the symptom exactly).
 
+### Round 50: the grid is deserialised from the level data
+
+`HierarchicalGridNode_Quad<char,-1,1>` has a constructor taking a `DataStream`
+(`0x000b9428`), so the spatial grid - and therefore the child pointers that
+`Get(i,j)` walks - is **read from the level's data stream**.  The bogus
+`this`/child value (0xC53049EF) therefore almost certainly comes from parsing
+that stream, not from a stray write of ours: a field the deserialiser expects
+to be rebased into a pointer ends up holding the raw value.
+
+Next: trace the `Quad(DataStream&)` constructor for one level load and compare a
+few parsed child values with the file contents - that will show whether the
+stream is being read at the wrong offset/size (which in turn points at a read
+helper of ours) or whether the value is genuine data.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
