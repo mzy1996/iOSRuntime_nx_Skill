@@ -715,6 +715,146 @@ bool swgl_present(void) {
           }
         }
       }
+      /* ZI_SCAN_VT="present:vtable:path;..." scans the guest heap for objects
+       * whose first word is the given vtable and dumps them (address + 0x80
+       * bytes).  Used to find the moving touch-screen object. */
+      {
+        static int init;
+        static long s_at[4]; static gaddr s_vt[4]; static char s_path[4][256]; static int s_n;
+        if (!init) {
+          init = 1;
+          const char *e = getenv("ZI_SCAN_VT");
+          while (e && *e && s_n < 4) {
+            long at = strtol(e, (char **)&e, 0);
+            if (*e == ':') e++;
+            bool range = (*e == 'r' || *e == 'R');
+            if (range) e++;
+            unsigned long vt = strtoul(e, (char **)&e, 16);
+            if (range) vt |= 0x80000000ul;
+            if (*e == ':') e++;
+            const char *st = e;
+            while (*e && *e != ';') e++;
+            size_t n = (size_t)(e - st);
+            if (n > 255) n = 255;
+            memcpy(s_path[s_n], st, n);
+            s_path[s_n][n] = 0;
+            s_at[s_n] = at; s_vt[s_n] = vt;
+            s_n++;
+            if (*e == ';') e++;
+          }
+        }
+        for (int k = 0; k < s_n; k++) {
+          if ((long)presents != s_at[k] || !g_guest_mem) continue;
+          FILE *df = fopen(s_path[k], "wb");
+          if (!df) continue;
+          gaddr hits[8]; int nh = 0;
+          uint32_t *arena = (uint32_t *)g_guest_mem->arena;
+          size_t words = g_guest_mem->size / 4;
+          LOGI("gl", "scan: arena=%p size=%zx first=%08x words=%zx", (void *)arena,
+               g_guest_mem->size, words ? arena[0] : 0, words);
+          LOGI("gl", "scan: guest 0x1000 = %08x, 0x1000000 = %08x", arena[0x400], arena[0x400000]);
+          uint32_t want = s_vt[k], want_hi = 0;
+          if (want & 0x80000000u) { /* range scan: |base */
+            want &= 0x7FFFFFFFu;
+            want_hi = want + 0x800u;
+            LOGI("gl", "scan: range %08x..%08x", want, want_hi);
+          }
+          for (size_t i = 0x1000000u / 4; i < words && nh < 8; i++) {
+            uint32_t v = arena[i];
+            if (want_hi ? (v >= want && v < want_hi) : (v == want)) {
+              gaddr a = (gaddr)i * 4;
+              hits[nh++] = a;
+            }
+          }
+          for (int h = 0; h < nh; h++) {
+            uint32_t addr = hits[h];
+            fwrite(&addr, 4, 1, df);
+            fwrite(g_guest_mem->arena + addr, 1, 0x80, df);
+            /* GS_NewMenu (vtable address point 0x5a5e0c): also dump the
+             * IMenu at [obj+4] and its control array (menu+4, count at
+             * menu+0xfe4). */
+            if (s_vt[k] == 0x5a5e0c && addr + 8 <= g_guest_mem->size) {
+              uint32_t menu = 0;
+              memcpy(&menu, g_guest_mem->arena + addr + 4, 4);
+              if (menu && menu + 0xfe8 < g_guest_mem->size) {
+                uint32_t marker = 0xFFFFFFF1u;
+                fwrite(&marker, 4, 1, df);
+                fwrite(&menu, 4, 1, df);
+                fwrite(g_guest_mem->arena + menu, 1, 0x40, df);
+                uint32_t cnt = 0;
+                memcpy(&cnt, g_guest_mem->arena + menu + 0xfe4, 4);
+                if (cnt > 32) cnt = 32;
+                for (uint32_t ci = 0; ci < cnt; ci++) {
+                  uint32_t ctrl = 0;
+                  memcpy(&ctrl, g_guest_mem->arena + menu + 4 + ci * 4, 4);
+                  fwrite(&ctrl, 4, 1, df);
+                  if (ctrl && ctrl + 0x40 <= g_guest_mem->size)
+                    fwrite(g_guest_mem->arena + ctrl, 1, 0x40, df);
+                  else {
+                    char zero[0x40] = {0};
+                    fwrite(zero, 1, 0x40, df);
+                  }
+                }
+              }
+            }
+            /* TouchScreenBase keeps its touch map root at +0xc: dump the
+             * first node too so its coordinates are visible offline. */
+            if (addr + 0x20 < g_guest_mem->size) {
+              uint32_t root = 0;
+              memcpy(&root, g_guest_mem->arena + addr + 0xc, 4);
+              if (root && root + 0x40 < g_guest_mem->size) {
+                uint32_t marker = 0xFFFFFFF0u;
+                fwrite(&marker, 4, 1, df);
+                fwrite(&root, 4, 1, df);
+                fwrite(g_guest_mem->arena + root, 1, 0x40, df);
+              }
+            }
+          }
+          fclose(df);
+          LOGI("gl", "present #%u: scan vt %08x -> %d hits in %s", presents, s_vt[k], nh,
+               s_path[k]);
+        }
+      }
+      /* ZI_DUMP_ELEMS="present:path": dump CTouchElement::s_elementArray
+       * (0x5de1ac: {data, ?, count}) and each element's first 0x40 bytes. */
+      {
+        static int einit; static long e_at; static char e_path[256];
+        if (!einit) {
+          einit = 1;
+          const char *e = getenv("ZI_DUMP_ELEMS");
+          if (e) {
+            e_at = strtol(e, (char **)&e, 0);
+            if (*e == ':') e++;
+            snprintf(e_path, sizeof e_path, "%s", e);
+          } else {
+            e_at = -1;
+          }
+        }
+        if (e_at > 0 && (long)presents == e_at && g_guest_mem) {
+          uint32_t data = 0, count = 0;
+          memcpy(&data, g_guest_mem->arena + 0x5de1ac, 4);
+          memcpy(&count, g_guest_mem->arena + 0x5de1ac + 8, 4);
+          FILE *df = fopen(e_path, "wb");
+          if (df) {
+            fwrite(&count, 4, 1, df);
+            if (data && data + count * 4 <= g_guest_mem->size && count < 256) {
+              for (uint32_t i = 0; i < count; i++) {
+                uint32_t el = 0;
+                memcpy(&el, g_guest_mem->arena + data + i * 4, 4);
+                fwrite(&el, 4, 1, df);
+                if (el && el + 0x40 <= g_guest_mem->size)
+                  fwrite(g_guest_mem->arena + el, 1, 0x40, df);
+                else {
+                  char zero[0x40] = {0};
+                  fwrite(zero, 1, 0x40, df);
+                }
+              }
+            }
+            fclose(df);
+            LOGI("gl", "present #%u: dumped %u touch elements to %s", presents, count, e_path);
+          }
+        }
+      }
       if (dump_at > 0 && (long)presents == dump_at) {
         extern void pc_history_dump(void);
         LOGI("gl", "present #%u: dumping guest PC history", presents);

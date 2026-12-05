@@ -605,6 +605,58 @@ address of the touch-screen object drifts between runs, so the next step is a
 runtime scan for the object (by its vtable 0x595570 / 0x5955dc) and a dump of
 its map before/after a tap.
 
+### Round 4-7: the language menu's own action handler
+
+Symbols finally made the menu internals accessible.  `GS_NewMenu` owns a
+`MainMenu` instance (vtable address point 0x5a60e8); the visible screen is the
+`MenuMain_LanguageMenu` submenu (vtable 0x5a6954).  Its
+`VisualControlDoAction(control, actionId)` (0x173800) maps action IDs to
+languages:
+
+| action id | language |
+|---|---|
+| 503 | English (0) |
+| 504 | French (1) |
+| 505 | German (2) |
+| 506 | Italian (3) |
+| 507 | Spanish (4) |
+| 508 | Japanese (5) |
+| 510 | Chinese (6) |
+| 509 | Korean (7) |
+
+The handler calls `CStringTable::SetLanguage(lang)` and then
+`IMenu::Transition_Start(3, 501, 0, 0)` (vtable slot 0x30 from the address
+point).  A new diagnostic `ZI_SELECT_LANG=<action>` scans the heap for the
+language-menu instance (vtable 0x5a695c) and invokes the handler directly
+(`ZI_SELECT_LANG_AT` selects the presented frame, default 20).
+
+Verified: with `ZI_SELECT_LANG=510` the guest calls
+`CStringTable::SetLanguage(6)` (watchpoint at 0xc338c, caller 0x1738e4) and
+returns cleanly.  The screen nevertheless stays on the language list, even
+when `IMenu::Transition_Finish` is called immediately after
+`Transition_Start`.  So the *selection* works but the *submenu transition*
+does not become visible - the next thing to check is whether the instance the
+scan finds (only one has the vtable) is the one the `MainMenu` draws, or
+whether the transition needs the parent menu's focus/visibility flags
+(`IMenu+0xfe0`).
+
+Other findings from this pass:
+
+* A tap really does populate the touch map: scanning for the
+  `TouchScreenIPhone` vtable (address point 0x5955e4) after a tap shows the
+  map root/left/right pointing at a node and the count at 1; the node holds
+  the converted coordinates at +0x20/+0x22 (`610, 327` for a `(441,610)`
+  view tap).
+* `VisualControlButton::Update` is called every frame from `IMenu::Update`,
+  but `CTouchElement::IsTouchInsideElement` is never reached because
+  `CTouchElement::IsActive()` returns byte[+1] of the element, which stays 0.
+  `CTouchElement::UpdateElements()` (`0x14c4b0`) and
+  `CTouchElement::Update(false)` (`0x14b558`) do run, so the remaining
+  puzzle is the element/pad state machine, not a missing call.
+* New diagnostics: `ZI_SCAN_VT="present:r<base|vtable>:path"` scans the guest
+  heap for objects by vtable address point and dumps them (`ZI_DUMP_ELEMS`
+  dumps `CTouchElement::s_elementArray`).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

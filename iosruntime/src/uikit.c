@@ -1350,17 +1350,17 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     int fired = host_timers_fire();
     PlatInput in;
     plat_poll_input(&in);
-    static long hold_until = -1;
+    static uint64_t hold_until_us;
     static int hold_x, hold_y;
-    long tap_hold = 8; /* frames; ZI_TAP_HOLD overrides */
+    long tap_hold_ms = 120; /* milliseconds; ZI_TAP_HOLD overrides */
     {
       static long cfg_hold = -1;
       if (cfg_hold < 0) {
         const char *e = getenv("ZI_TAP_HOLD");
-        cfg_hold = e ? strtol(e, NULL, 0) : 8;
+        cfg_hold = e ? strtol(e, NULL, 0) : 120;
         if (cfg_hold < 1) cfg_hold = 1;
       }
-      tap_hold = cfg_hold;
+      tap_hold_ms = cfg_hold;
     }
     {
       /* ZI_HOVER=<x>:<y> sends a single moved event before the taps, so the
@@ -1391,7 +1391,7 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
       if (taps[ti].done || presented < taps[ti].frame) continue;
       taps[ti].done = true;
       LOGI(TAG, "auto tap #%d at (%d,%d)", ti, taps[ti].x, taps[ti].y);
-      hold_until = (long)frames + tap_hold - 1;
+      hold_until_us = plat_time_us() + (uint64_t)tap_hold_ms * 1000u;
       hold_x = taps[ti].x;
       hold_y = taps[ti].y;
       in.touch_active = 1;
@@ -1399,7 +1399,7 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
       in.touch_y = hold_y;
       break;
     }
-    if (hold_until >= 0 && (long)frames <= hold_until && !in.touch_active) {
+    if (hold_until_us && plat_time_us() <= hold_until_us && !in.touch_active) {
       in.touch_active = 1;
       in.touch_x = hold_x;
       in.touch_y = hold_y;
@@ -1419,6 +1419,46 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
       prev_y = in.touch_y;
     }
     prev_touch = in.touch_active;
+    {
+      /* ZI_SELECT_LANG=<actionId>: find the MenuMain_LanguageMenu instance
+       * (vtable address point 0x5a695c) and invoke its
+       * VisualControlDoAction(this, NULL, actionId), which sets the language
+       * and switches to the main menu (503 English .. 510 Chinese). */
+      static int sel_done;
+      const char *sel = getenv("ZI_SELECT_LANG");
+      if (sel && !sel_done && plat_frame_count() >= 14 && g_guest_mem) {
+        long action = strtol(sel, NULL, 0);
+        static long sel_at = -1;
+        if (sel_at < 0) {
+          const char *e = getenv("ZI_SELECT_LANG_AT");
+          sel_at = e ? strtol(e, NULL, 0) : 20;
+        }
+        if ((long)plat_frame_count() >= sel_at) {
+          sel_done = 1;
+          uint32_t *arena = (uint32_t *)g_guest_mem->arena;
+          size_t words = g_guest_mem->size / 4;
+          gaddr menu = 0;
+          for (size_t i = 0x1000000u / 4; i < words; i++) {
+            if (arena[i] == 0x5a695cu) { menu = (gaddr)i * 4; break; }
+          }
+          if (menu) {
+            uint32_t args[3] = {menu, 0, (uint32_t)action};
+            LOGI(TAG, "ZI_SELECT_LANG: menu=%08x action=%ld", menu, action);
+            cpu_call(c, 0x173800, 3, args);
+            LOGI(TAG, "ZI_SELECT_LANG: action returned");
+            /* Finish the submenu transition immediately (normally driven by
+             * IMenu::Update over several frames). */
+            {
+              uint32_t fin[1] = {menu};
+              cpu_call(c, 0x14e7f4, 1, fin);
+              LOGI(TAG, "ZI_SELECT_LANG: transition finished");
+            }
+          } else {
+            LOGW(TAG, "ZI_SELECT_LANG: language menu not found");
+          }
+        }
+      }
+    }
     {
       /* ZI_CALL_AT_FRAME=<frame>:<hex> enters a guest function once at a frame. */
       static long call_frame = -2;
