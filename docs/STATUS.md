@@ -782,6 +782,19 @@ Still open: the main-menu button captions are blank for CJK (glyph modules
 draw nothing while Latin text from the same font renders), and the audio
 decoder getters are unimplemented.
 
+### Round 21: where the level frame time goes
+
+`ZI_TRACE_GL` reports per-present draw counts.  During the intro of the first
+level a frame is `draws=1613 tris=3271 tex=113` at 768x1024 (nonblack
+58250/60495), and presents arrive roughly 250 ms apart while the level is still
+streaming.  Only six presented frames fall in the first 6 s of the level, so the
+cost is dominated by the guest's own loading/update work plus the ~1600 draw
+calls per frame, not by a single slow blit.
+
+Note that the level is currently entered through diagnostics
+(`ZI_SELECT_LANG=509` + `ZI_START_ACTION=102`); real touch input still does not
+drive the menus, so a user cannot reach it yet without those variables.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
