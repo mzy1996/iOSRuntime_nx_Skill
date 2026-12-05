@@ -1138,6 +1138,29 @@ static void ui_touch_init(void) {
 }
 
 /* Deliver one touch phase to the first responder that implements it. */
+/* Diagnostic: feed the game's CTouchPad directly (ZI_CTOUCHPAD=1), bypassing
+ * the TouchScreen queue.  EventTouchDown/Up take (int x, int y, int id). */
+static void ctouchpad_event(const char *which, int x, int y) {
+  static gaddr down_fn = 1, up_fn = 1, move_fn = 1;
+  if (down_fn == 1) {
+    down_fn = (gaddr)strtoul(getenv("ZI_CTOUCHPAD_DOWN") ? getenv("ZI_CTOUCHPAD_DOWN") : "0x14c128", NULL, 0);
+    up_fn = (gaddr)strtoul(getenv("ZI_CTOUCHPAD_UP") ? getenv("ZI_CTOUCHPAD_UP") : "0x14bff4", NULL, 0);
+    move_fn = (gaddr)strtoul(getenv("ZI_CTOUCHPAD_MOVE") ? getenv("ZI_CTOUCHPAD_MOVE") : "0x14ac84", NULL, 0);
+  }
+  gaddr fn = !strcmp(which, "down") ? down_fn : (!strcmp(which, "up") ? up_fn : move_fn);
+  if (!fn || !g_cpu) return;
+  int max_id = 0;
+  {
+    const char *e = getenv("ZI_CTOUCHPAD_ID");
+    max_id = e ? (int)strtol(e, NULL, 0) : 0;
+  }
+  for (int id = 0; id <= max_id; id++) {
+    uint32_t args[3] = {(uint32_t)id, (uint32_t)x, (uint32_t)y}; /* (finger, x, y) */
+    LOGI(TAG, "CTouchPad::%s(id=%d, %d,%d)", which, id, x, y);
+    cpu_call(g_cpu, fn, 3, args);
+  }
+}
+
 static void ui_touch_deliver(int phase, int x, int y) {
   /* Each gesture gets its own UITouch object, like UIKit (and like the Vita
    * port): the guest identifies touches by object. */
@@ -1242,6 +1265,15 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
                                    uint32_t delegate_class) {
   (void)argc; (void)argv; (void)principal; (void)delegate_class;
   LOGI(TAG, "UIApplicationMain starting");
+  if (getenv("ZI_PATCH_TOUCHID") && g_guest_mem) {
+    /* Diagnostic: make both VirtualButton hit tests report touch id 1. */
+    static const struct { gaddr addr; } sites[] = {{0x716a4}, {0x7174c}};
+    for (int i = 0; i < 2; i++) {
+      uint32_t code[2] = {0xE3A00001u, 0xE12FFF1Eu};
+      memcpy(g_guest_mem->arena + sites[i].addr, code, sizeof code);
+    }
+    LOGI(TAG, "ZI_PATCH_TOUCHID: patched getTouchID*InRegion");
+  }
   g_app = objc_new_object(g_cls_uiapplication, sizeof(HostApplication) - sizeof(HostObj));
   load_main_nib();
 
@@ -1374,10 +1406,13 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     }
     if (in.touch_active && !prev_touch) {
       ui_touch_deliver(0, in.touch_x, in.touch_y);
+      if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("down", in.touch_x, in.touch_y);
     } else if (in.touch_active && (in.touch_x != prev_x || in.touch_y != prev_y)) {
       ui_touch_deliver(1, in.touch_x, in.touch_y);
+      if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("move", in.touch_x, in.touch_y);
     } else if (!in.touch_active && prev_touch) {
       ui_touch_deliver(3, prev_x, prev_y);
+      if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("up", prev_x, prev_y);
     }
     if (in.touch_active) {
       prev_x = in.touch_x;

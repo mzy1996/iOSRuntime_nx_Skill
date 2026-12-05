@@ -556,6 +556,55 @@ The next step is the touch map itself: find what populates `[screen+0x10]`
 (the "is touched" tree) on a device, or locate the menu's real input path
 (the language menu may be a `bsprite` scene with its own polling code).
 
+### Round 3: the input architecture, now with symbols
+
+The executable keeps its symbols, which finally made the architecture legible:
+
+```
+EAGLView touchesBegan/Ended/Moved
+  -> TouchScreenIPhone::touchBegan/Ended/Moved      (0x730a8 / 0x732cc / 0x7331c)
+  -> TouchScreenBase queue [obj+0x20], count [obj+0xc24]
+  -> TouchScreenBase::update(float) -> ProcessTouchEvent   (0x72184 -> 0x71e24)
+  -> std::map<long, _TouchPointInfo> insert (0x72520)
+  -> game UI: VirtualButton::update / VisualControlButton::update
+        -> CTouchElement::IsActive / IsTouchInsideElement
+        -> CTouchPad::s_touchCurrentX/Y[]  (filled by CTouchPad::EventTouchDown)
+  -> IMenu::Update -> control->Update -> OnControlAction
+```
+
+Other findings:
+
+* `Application::ReadSavedLangaugeFromRecordStore` (0x2b6c4) reads
+  `Documents/saveSettings.dat` (`/../Documents/saveSettings.dat` in the
+  binary).  `Application::SaveSettings` writes `[int 30][bool][int language]
+  [int]`, so the language is the third field.  Writing that file with
+  language 6 does **not** skip the language menu - it is a deliberate
+  first-run screen, not a fallback.
+* `VirtualButton::update` (0x5a058) asks
+  `TouchScreenBase::getTouchIDInitiatedInRegion` (0x716a4) for a touch id and
+  then `getTouchIDInRegion` (0x7174c).  Both walk the touch map and return -1.
+* `VisualControlButton` embeds a `CTouchElement` at +0x40 and uses
+  `CTouchElement::IsActive` / `IsTouchInsideElement`, which read
+  `CTouchPad::s_touchCurrentX/Y[id]`.
+* Feeding the game's pad directly (`ZI_CTOUCHPAD=1`, which calls
+  `CTouchPad::EventTouchDown(id,x,y)` / `EventTouchUp`; `ZI_CTOUCHPAD_ID`
+  selects the highest finger id to try) executes cleanly for ids 0..3 in both
+  coordinate spaces but still does not move the menu, so the pad alone is not
+  enough: something in the game's own event bookkeeping (`s_touchHasNewEvent`,
+  the "current touch element" global at 0x5db008) is missing.
+* Forcing both hit tests to return a fixed id (temporary guest patch) also
+  leaves the screen unchanged, so the language menu is not driven solely by
+  that poll either.
+* `saveSettings.dat` written by the game itself (after the NSString file
+  methods landed) confirms the format: `1e 00 00 00 01 <lang> ...`.
+
+The concrete bug to chase next: `_M_insert_unique` is reached for a tap and the
+map's node count goes 0 -> 1, but the tree's header (root/left/right at
+`obj+0xc..0x14`) never changes, so every lookup walks an empty tree.  The heap
+address of the touch-screen object drifts between runs, so the next step is a
+runtime scan for the object (by its vtable 0x595570 / 0x5955dc) and a dump of
+its map before/after a tap.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
