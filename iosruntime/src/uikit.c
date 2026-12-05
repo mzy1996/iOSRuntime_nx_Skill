@@ -1266,6 +1266,13 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
                                    uint32_t delegate_class) {
   (void)argc; (void)argv; (void)principal; (void)delegate_class;
   LOGI(TAG, "UIApplicationMain starting");
+  if (getenv("ZI_FORCE_TOUCHID") && g_guest_mem) {
+    /* Diagnostic: in CTouchElement::Update force the element's finger id to
+     * 0 instead of taking the "no touch" early exit (0x14b5b8/0x14b5bc). */
+    uint32_t code[2] = {0xE3A03000u /* mov r3,#0 */, 0xE5843028u /* str r3,[r4,#0x28] */};
+    memcpy(g_guest_mem->arena + 0x14b5b8, code, sizeof code);
+    LOGI(TAG, "ZI_FORCE_TOUCHID: patched CTouchElement::Update");
+  }
   if (getenv("ZI_PATCH_ACTIVE") && g_guest_mem) {
     /* Diagnostic: make CTouchElement::IsActive() always true so the button's
      * touch-inside test runs. */

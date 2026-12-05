@@ -814,6 +814,24 @@ element's own update once the pad reports a new event, so the two are circular
 until the pad's bookkeeping (`s_touchHasNewEvent` and the "current element"
 global) is correct.
 
+### Round 23-24: the press works, the click does not
+
+`ZI_FORCE_TOUCHID=1` patches `CTouchElement::Update` (0x14b5b8/0x14b5bc) so an
+element without a finger id gets id 0 instead of taking the "no touch" early
+exit.  With that patch a real tap on the main menu's second button (New Game)
+makes it **visibly press** (bright highlight), which proves the coordinate test
+and the element rectangles are right.
+
+The click still does not fire: after the 900 ms synthetic hold plus release the
+button stays pressed, so the element never sees its touch end.  Forcing the id
+every frame is precisely why - the release path needs the id to return to -1
+when the pad's touch ends, and the engine normally does that assignment itself.
+
+So the missing piece is the engine's own id bookkeeping (`DisableAllOtherElements`
+at 0x14c69c is the likely assignment site, called when a control claims a
+touch).  The fix should make elements that contain a *new* pad touch claim it,
+and release it when the pad reports the touch ended, rather than pinning id 0.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
