@@ -1345,6 +1345,40 @@ static void install_touch_cave(void) {
   memset(g_guest_mem->arena + cave, 0, 0x200);
   uint32_t *code = (uint32_t *)g2h(g_guest_mem, cave);
   const char *mode = getenv("ZI_TOUCH_ACTIVE");
+  if (mode && mode[0] == '8') {
+    /* Same as variant 7 but uses r0 (the element, as IsActive receives it)
+     * instead of r4 (a caller leftover). */
+    gaddr c4 = 0x00F00400;
+    uint32_t *w = (uint32_t *)g2h(g_guest_mem, c4);
+    g_touch_flag_addr = 0x00F00100;
+    g_guest_mem->arena[g_touch_flag_addr] = 0;
+    uint32_t slot = 0x5db010;
+    w[0] = 0xE1A05000u;   /* mov r5,r0                  */
+    w[1] = 0xE59F103Cu;   /* ldr r1,[pc,#60] -> flag    */
+    w[2] = 0xE5D12000u;   /* ldrb r2,[r1]               */
+    w[3] = 0xE3520000u;   /* cmp r2,#0                  */
+    w[4] = 0x0A000007u;   /* beq notouch (w[13])        */
+    w[5] = 0xE3A03000u;   /* mov r3,#0                  */
+    w[6] = 0xE5853028u;   /* str r3,[r5,#0x28]          */
+    w[7] = 0xE585302Cu;   /* str r3,[r5,#0x2c]          */
+    w[8] = 0xE5952020u;   /* ldr r2,[r5,#0x20] (token)  */
+    w[9] = 0xE59F3020u;   /* ldr r3,[pc,#32] -> slot    */
+    w[10] = 0xE5832000u;  /* str r2,[r3]                */
+    w[11] = 0xE3A00001u;  /* mov r0,#1                  */
+    w[12] = 0xE12FFF1Eu;  /* bx lr                      */
+    w[13] = 0xE59F300Cu;  /* notouch: ldr r3,[pc,#12]   */
+    w[14] = 0xE3A02000u;  /* mov r2,#0                  */
+    w[15] = 0xE5832000u;  /* str r2,[r3]                */
+    w[16] = 0xE3A00000u;  /* mov r0,#0                  */
+    w[17] = 0xE12FFF1Eu;  /* bx lr                      */
+    memcpy(&w[18], &g_touch_flag_addr, 4);
+    memcpy(&w[19], &slot, 4);
+    int32_t off8 = (int32_t)((int64_t)c4 - (int64_t)(0x14b0a8 + 8));
+    uint32_t insn8 = 0xEA000000u | ((uint32_t)(off8 >> 2) & 0xFFFFFFu);
+    memcpy(g_guest_mem->arena + 0x14b0a8, &insn8, 4);
+    LOGI(TAG, "touch active: publish s_elementByTouch via r0 (cave %08x)", c4);
+    return;
+  }
   if (mode && mode[0] == '7') {
     /* Publish the element token into CTouchElement::s_elementByTouch[0] while
      * the synthetic touch is down - the assignment the guest never performs.

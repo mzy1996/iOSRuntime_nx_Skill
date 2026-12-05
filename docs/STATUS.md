@@ -996,6 +996,26 @@ Next: capture the PC history around the fault (watch `drawView` and the store
 address) to find which object hands out the float-as-pointer, and check whether
 one of the Box2D/audio stubs returns a value with the wrong width.
 
+### Round 37: the float-store fault was our own cave bug
+
+The PC history at the fault showed execution entering the touch cave and dying
+on `str r3,[r4,#0x28]`: `IsActive` receives the element in **r0**, but the cave
+used **r4** (a caller leftover holding a float), so the store went to
+0x43030028.  `ZI_TOUCH_ACTIVE=8` is the corrected variant - it moves r0 into r5
+first - and the float-store fault is gone.
+
+What remains after the click is a different fault in the same render tick:
+
+```
+guest call 00029998 faulted:  (pc=00000000 addr=00000000 write=0)
+```
+
+`-[EAGLView drawView:]` now jumps to address 0 (a null function pointer, not a
+bad store).  So the level-start path calls a virtual/function pointer that was
+never initialised - the next thing to trace (identify which object's vtable slot
+is null; the Box2D constructor stub is a prime suspect for leaving a field
+zeroed).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

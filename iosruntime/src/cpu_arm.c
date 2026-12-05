@@ -630,6 +630,10 @@ uint32_t cpu_call(Cpu *c, gaddr fn, int nargs, const uint32_t *args) {
   if (stop == CPU_STOP_FAULT) {
     LOGW("cpu", "guest call %08x faulted: %s (pc=%08x addr=%08x write=%d lr=%08x)", fn, c->fault,
          c->fault_pc, c->fault_addr, (int)c->fault_is_write, c->r[14]);
+    if (getenv("ZI_FAULT_HISTORY")) {
+      extern void pc_history_dump(void);
+      pc_history_dump();
+    }
   }
   return result;
 }
