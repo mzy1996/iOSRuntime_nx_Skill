@@ -406,6 +406,31 @@ CpuStop cpu_run(Cpu *c, gaddr until_pc, uint64_t budget) {
             }
           }
         }
+        /* ZI_WATCH_DUMP_REG="hit:reg:len:path": dump guest memory pointed at
+         * by a register on a given watch hit (for objects with dynamic
+         * addresses). */
+        {
+          const char *spec = getenv("ZI_WATCH_DUMP_REG");
+          if (spec && g_guest_mem) {
+            long hit = strtol(spec, (char **)&spec, 0);
+            if (*spec == ':') spec++;
+            int reg = (int)strtol(spec, (char **)&spec, 0);
+            if (*spec == ':') spec++;
+            long len = strtol(spec, (char **)&spec, 0);
+            if (*spec == ':') spec++;
+            if (hit == (long)wcount && reg >= 0 && reg < 16 && len > 0 && len <= 0x1000) {
+              gaddr base = c->r[reg];
+              if (base + (gaddr)len <= g_guest_mem->size) {
+                FILE *df = fopen(spec, "wb");
+                if (df) {
+                  fwrite(g_guest_mem->arena + base, 1, (size_t)len, df);
+                  fclose(df);
+                  LOGW("cpu", "  dumped %ld bytes at %08x (r%d) to %s", len, base, reg, spec);
+                }
+              }
+            }
+          }
+        }
         /* ZI_WSTACK=1: log the first four stack words of the watch hit. */
         if (getenv("ZI_WSTACK") && g_guest_mem) {
           uint32_t sp = c->r[13];

@@ -1523,6 +1523,13 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
                                    uint32_t delegate_class) {
   (void)argc; (void)argv; (void)principal; (void)delegate_class;
   LOGI(TAG, "UIApplicationMain starting");
+  if (getenv("ZI_QUICK_START")) {
+    /* Port convenience: skip the language/menu screens and drop straight into
+     * the first level.  Reuses the two diagnostics below. */
+    setenv("ZI_SELECT_LANG", "509", 1); /* Chinese */
+    setenv("ZI_START_ACTION", "102", 1);
+    LOGI(TAG, "ZI_QUICK_START: language 509 then start action 102");
+  }
   if (getenv("ZI_PATCH_BTNSND") && g_guest_mem) {
     /* Diagnostic: the menu button's release path loads a sound object from
      * [button+0xd8] and calls through it; in the port that field holds a

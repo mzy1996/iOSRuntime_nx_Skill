@@ -1108,6 +1108,17 @@ Current stable configurations:
 | menu press | `ZI_TOUCH_ACTIVE=6` + a tap | button highlights |
 | no post-click crash | `ZI_PATCH_BTNSND=1` | menu stays stable |
 
+### Round 43: one-flag quick start into the level
+
+`ZI_QUICK_START=1` sets `ZI_SELECT_LANG=509` (Chinese) and
+`ZI_START_ACTION=102` (New Game) at startup, so a single variable takes the port
+from launch straight into the first level.  Verified: language action at 5.5 s,
+start action at 8.4 s, and the 3D street scene renders
+(`work/qs_last.png`).
+
+This is the practical way to play the build today, because the menu-click path
+still hits the bad dispatch target discussed above.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
