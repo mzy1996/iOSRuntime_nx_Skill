@@ -733,6 +733,25 @@ confirms drawing works and only the glyph image is missing.
 Next: trace the glTexImage2D upload of the ChineseBig atlas (size and format)
 and compare it with the English atlas.
 
+### Round 19: the atlas is bound and drawn, yet the CJK glyphs stay blank
+
+More probes on the invisible Chinese captions:
+
+* `CSSprite::PaintFModule` (0x1584d0) receives valid module indices for the
+  captions (1635 calls, indices 187..945, all below the sprite's 1119 modules),
+  so the lookup and the module table are fine.
+* `ZI_TRACE_TEX=1` logs every upload (`tex2d` and PVRTC `ctex` with size and
+  format).  The menu uploads only 128x128 uncompressed textures plus the usual
+  PVRTC atlas set (512/1024, formats 0x8c00/0x8c02/0x8c03); nothing is rejected.
+* `ZI_PVRTC_OPAQUE=1` (ignore the alpha channel of 4bpp PVRTC) does **not**
+  make the captions appear, so a zero-alpha decode is not the cause either.
+
+So the glyph is looked up, the module is valid, a draw call is issued at the
+right position, and the textures upload - yet the CJK modules render nothing
+while Latin glyphs from the same font family do.  The remaining suspects are
+the per-module texture page bits (`CSSprite::PaintFModule` packs page/alpha bits
+from the module entry) and the per-module UV/rect data for the CJK pages.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

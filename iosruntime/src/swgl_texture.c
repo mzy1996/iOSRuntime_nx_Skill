@@ -319,10 +319,19 @@ static void tex_image_finish(SwglTexture *t, int level) {
   (void)level;
 }
 
+/* ZI_TRACE_TEX: log every 2D texture upload (size/format). */
+static void trace_tex(const char *what, GLenum ifmt, GLsizei w, GLsizei h, GLenum fmt,
+                      GLenum type) {
+  static int on = -1;
+  if (on < 0) on = getenv("ZI_TRACE_TEX") ? 1 : 0;
+  if (on) fprintf(stderr, "[tex] %s %dx%d ifmt=%04x fmt=%04x type=%04x\n", what, w, h, ifmt, fmt, type);
+}
+
 void swgl_gl_tex_image_2d(GLenum target, GLint level, GLenum internalformat,
                           GLsizei width, GLsizei height, GLint border,
                           GLenum format, GLenum type, gaddr pixels) {
   if (target != GL_TEXTURE_2D) { swgl_set_error(GL_INVALID_ENUM); return; }
+  if (level == 0) trace_tex("tex2d", internalformat, width, height, format, type);
   if (level < 0 || level >= SWGL_MAX_MIP_LEVELS || width < 0 || height < 0 ||
       border != 0 || width > SWGL_MAX_TEXTURE_SIZE || height > SWGL_MAX_TEXTURE_SIZE) {
     swgl_set_error(GL_INVALID_VALUE);
@@ -402,6 +411,7 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
                                      GLsizei width, GLsizei height, GLint border,
                                      GLsizei image_size, gaddr data) {
   if (target != GL_TEXTURE_2D) { swgl_set_error(GL_INVALID_ENUM); return; }
+  if (level == 0) trace_tex("ctex", format, width, height, 0, (GLenum)image_size);
   if (level < 0 || level >= SWGL_MAX_MIP_LEVELS || width <= 0 || height <= 0 ||
       border != 0 || width > SWGL_MAX_TEXTURE_SIZE || height > SWGL_MAX_TEXTURE_SIZE) {
     swgl_set_error(GL_INVALID_VALUE);
@@ -429,7 +439,10 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
       break;
     case GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG:
       known = true;
-      has_alpha = true;
+      /* ZI_PVRTC_OPAQUE: diagnostic - ignore the alpha channel of 4bpp
+       * PVRTC (tests whether a texture is invisible because its alpha
+       * decodes to zero). */
+      has_alpha = getenv("ZI_PVRTC_OPAQUE") ? false : true;
       break;
     case GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG:
       known = true;
