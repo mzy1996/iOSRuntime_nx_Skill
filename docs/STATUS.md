@@ -912,6 +912,30 @@ is not always called with a real `CTouchElement*` in r0, and the cave's
 default and left in place for the next attempt, which should validate `r0`
 against the element registry (or check `s_elementByTouch` first) before writing.
 
+### Round 33: the code cave works once it stops living in the heap
+
+The earlier "patch aborts the game" result was a red herring: the cave was
+allocated with `gmem_alloc`, and the guest allocator hands that memory out
+again, so the cave disappeared and the patched branch jumped into garbage.
+Moving the cave to a fixed scratch page at **0x00F00000** (between the loaded
+image and the heap base, with the flag byte at +0x100) makes every variant run
+cleanly - including the flag-based one that returns 0 when no touch is down
+(exit 0 over 800 loop frames).
+
+So the mechanism is sound now:
+
+* `ZI_TOUCH_ACTIVE=1` - cave returns the "touch down" flag and, while it is
+  set, writes `[element+0x28] = 0` so `IsTouchInsideElement` can index
+  `s_touchCurrentX/Y[0]`;
+* `ZI_TOUCH_ACTIVE=2` - bare "return 1" through the cave (used to validate the
+  branch itself).
+
+A tap on the main menu still does not press the button with variant 1, so the
+remaining gap is between "IsActive reports true" and "the control's hit test
+passes": the element id write happens in `IsActive`, but the control may read
+the id elsewhere (or call `IsActive` on a different sub-object), which is the
+next thing to instrument.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

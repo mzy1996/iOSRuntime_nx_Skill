@@ -1333,12 +1333,71 @@ static gaddr g_touch_flag_addr;
 
 static void install_touch_cave(void) {
   if (!g_guest_mem || g_touch_flag_addr) return;
-  gaddr cave = gmem_alloc(g_guest_mem, 0x100);
-  if (!cave) {
-    LOGW(TAG, "touch cave: allocation failed");
+  /* Fixed scratch page between the loaded image and the guest heap: the heap
+   * allocator reuses anything obtained through gmem_alloc() here, which is why
+   * the first cave attempt crashed. */
+  gaddr cave = 0x00F00000;
+  if (cave + 0x200 >= g_guest_mem->size) {
+    LOGW(TAG, "touch cave: arena too small");
     return;
   }
+  memset(g_guest_mem->arena + cave, 0, 0x200);
   uint32_t *code = (uint32_t *)g2h(g_guest_mem, cave);
+  const char *mode = getenv("ZI_TOUCH_ACTIVE");
+  if (mode && mode[0] == '5') {
+    /* Variant 5: only the IsTouchInsideElement id patch (isolates whether
+     * that single instruction patch is legal). */
+    uint32_t id0 = 0xE3A02000u;
+    memcpy(g_guest_mem->arena + 0x14b034, &id0, 4);
+    LOGI(TAG, "touch active: only the finger-id patch");
+    return;
+  }
+  if (mode && mode[0] == '4') {
+    /* Variant 4: IsActive always true (as the working ZI_PATCH_ACTIVE test),
+     * and IsTouchInsideElement reads finger 0's coordinates instead of the
+     * element's (unassigned) id.  Both are ordinary inline patches. */
+    uint32_t a[2] = {0xE3A00001u, 0xE12FFF1Eu};
+    memcpy(g_guest_mem->arena + 0x14b0a8, a, sizeof a);   /* mov r0,#1; bx lr */
+    uint32_t id0 = 0xE3A02000u;                            /* mov r2,#0        */
+    memcpy(g_guest_mem->arena + 0x14b034, &id0, 4);
+    /* Park finger 0 far off screen so nothing counts as inside before the
+     * first real touch arrives. */
+    int32_t off = -100000;
+    memcpy(g_guest_mem->arena + 0x5de148, &off, 4);
+    memcpy(g_guest_mem->arena + 0x5de15c, &off, 4);
+    LOGI(TAG, "touch active: IsActive=1 + IsTouchInsideElement uses finger 0");
+    return;
+  }
+  if (mode && mode[0] == '3') {
+    /* Variant 3: inline patch - no jump into heap memory (which the guest
+     * allocator reuses).  IsActive becomes:
+     *   ldr r1,[pc,#8] ; ldrb r0,[r1] ; bx lr ; nop ; .word flag
+     */
+    gaddr flag = gmem_alloc(g_guest_mem, 0x10);
+    if (!flag) return;
+    g_guest_mem->arena[flag] = 0;
+    g_touch_flag_addr = flag;
+    uint32_t patch[5];
+    patch[0] = 0xE59F1008u; /* ldr r1, [pc, #8] */
+    patch[1] = 0xE5D10000u; /* ldrb r0, [r1]    */
+    patch[2] = 0xE12FFF1Eu; /* bx  lr           */
+    patch[3] = 0xE1A00000u; /* nop              */
+    patch[4] = flag;
+    memcpy(g_guest_mem->arena + 0x14b0a8, patch, sizeof patch);
+    LOGI(TAG, "touch active: inline patch, flag=%08x", flag);
+    return;
+  }
+  if (mode && mode[0] == '2') {
+    /* Variant 2: bare "return 1" through the cave (isolates the branch
+     * mechanism from the flag handling). */
+    code[0] = 0xE3A00001u; /* mov r0, #1 */
+    code[1] = 0xE12FFF1Eu; /* bx  lr     */
+    int32_t off2 = (int32_t)((int64_t)cave - (int64_t)(0x14b0a8 + 8));
+    uint32_t insn2 = 0xEA000000u | ((uint32_t)(off2 >> 2) & 0x00FFFFFFu);
+    memcpy(g_guest_mem->arena + 0x14b0a8, &insn2, 4);
+    LOGI(TAG, "touch cave (bare) at %08x", cave);
+    return;
+  }
   code[0] = 0xE59F1020u;  /* ldr  r1, [pc, #32]   ; flag address       */
   code[1] = 0xE5D12000u;  /* ldrb r2, [r1]        ; touching?          */
   code[2] = 0xE3520000u;  /* cmp  r2, #0                              */
@@ -1349,9 +1408,9 @@ static void install_touch_cave(void) {
   code[7] = 0xE12FFF1Eu;  /* bx   lr                                  */
   code[8] = 0xE3A00000u;  /* no_touch: mov r0, #0                     */
   code[9] = 0xE12FFF1Eu;  /* bx   lr                                  */
-  uint32_t flag = cave + 40;
+  uint32_t flag = cave + 0x100;
   memcpy(&code[10], &flag, 4);
-  g_touch_flag_addr = cave + 16;
+  g_touch_flag_addr = cave + 0x100;
   g_guest_mem->arena[g_touch_flag_addr] = 0;
   /* Patch CTouchElement::IsActive to branch to the cave. */
   int32_t off = (int32_t)((int64_t)cave - (int64_t)(0x14b0a8 + 8));
