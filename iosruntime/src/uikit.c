@@ -1425,6 +1425,32 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
        * (vtable address point 0x5a695c) and invoke its
        * VisualControlDoAction(this, NULL, actionId), which sets the language
        * and switches to the main menu (503 English .. 510 Chinese). */
+      static int start_done;
+      {
+        const char *sa = getenv("ZI_START_ACTION");
+        if (sa && !start_done && plat_frame_count() >= 24 && g_guest_mem) {
+          long action = strtol(sa, NULL, 0);
+          static long s_at = -1;
+          if (s_at < 0) {
+            const char *e = getenv("ZI_START_ACTION_AT");
+            s_at = e ? strtol(e, NULL, 0) : 40;
+          }
+          if ((long)plat_frame_count() >= s_at) {
+            start_done = 1;
+            uint32_t *ar = (uint32_t *)g_guest_mem->arena;
+            size_t wc = g_guest_mem->size / 4;
+            gaddr menu = 0;
+            for (size_t i = 0x1000000u / 4; i < wc; i++)
+              if (ar[i] == 0x5a6150u) { menu = (gaddr)i * 4; break; }
+            if (menu) {
+              uint32_t args[3] = {menu, 0, (uint32_t)action};
+              LOGI(TAG, "ZI_START_ACTION: menu=%08x action=%ld", menu, action);
+              cpu_call(c, 0x1625d8, 3, args);
+              g_sel_menu = menu;
+            }
+          }
+        }
+      }
       static int sel_done;
       const char *sel = getenv("ZI_SELECT_LANG");
       if (sel && !sel_done && plat_frame_count() >= 14 && g_guest_mem) {

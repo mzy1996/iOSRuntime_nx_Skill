@@ -676,6 +676,17 @@ the next step is the CJK text path - the button captions come from
 `CStringTable` through `CFontManager`, and either the Chinese table entry or the
 glyph renderer drops them.
 
+### Round 9: starting a new game
+
+ZI_START_ACTION=<id> scans for the MenuMain_StartMenu instance (vtable
+address point 0x5a6150) and calls its VisualControlDoAction.  Action ids are
+100..120 (jump table on id - 100).  With the main menu reached
+(ZI_SELECT_LANG=509) and ZI_START_ACTION=102, the guest starts a new game
+and begins loading a level: the log shows physics (2AABB::IsValid) and
+BaseSoundManager::play being used, then the process aborts (exit 134)
+without a guest fault - next step is to identify the abort (Box2D assertion
+from the unimplemented 2AABB::IsValid, or the sound manager path).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
