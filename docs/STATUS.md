@@ -1154,6 +1154,21 @@ Also note: the work directory had accumulated ~107 GB of PPM frame dumps and
 filled the disk, which truncated some outputs; the old `work/hostdata*`
 directories were deleted.
 
+### Round 46: no action id is ever produced
+
+With the fixed cave (`ZI_TOUCH_ACTIVE=9`) `VisualControlButton::Update` returns
+**-1 for all 3833 observed exits**, including during the synthetic tap - the
+button never reaches the branch that returns an action id.
+
+Tapping the five main-menu buttons in sequence shows two behaviours: the first
+two taps change nothing, the third (the locked "Survival" button) faults in
+`-[EAGLView drawView:]` with a null call.  So the menu action machinery itself
+is fine (the diagnostic `ZI_START_ACTION` path proves it), but the button's
+own press/release state machine never converts into an action.
+
+Known-good entry point remains `ZI_QUICK_START=1`, which drives the language
+action and the start action directly.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
