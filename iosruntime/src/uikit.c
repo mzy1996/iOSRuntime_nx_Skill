@@ -1523,6 +1523,15 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
                                    uint32_t delegate_class) {
   (void)argc; (void)argv; (void)principal; (void)delegate_class;
   LOGI(TAG, "UIApplicationMain starting");
+  if (getenv("ZI_PATCH_BTNSND") && g_guest_mem) {
+    /* Diagnostic: the menu button's release path loads a sound object from
+     * [button+0xd8] and calls through it; in the port that field holds a
+     * vtable address, so the call jumps to 0.  Force it to null (the code
+     * already handles null) and see whether the click survives. */
+    uint32_t code = 0xE3A00000u; /* mov r0,#0 */
+    memcpy(g_guest_mem->arena + 0x147418, &code, 4);
+    LOGI(TAG, "ZI_PATCH_BTNSND: button sound object forced null");
+  }
   if (getenv("ZI_PATCH_FONTPAGE") && g_guest_mem) {
     /* Diagnostic: in CSSprite::PaintFModule force the module's texture page
      * bits to 0 (0x1585ac: and r1, sb, #0xc0 -> mov r1, #0), which tells us

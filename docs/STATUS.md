@@ -1069,6 +1069,21 @@ The port now pillarboxes: `platform_nx` scales uniformly by the smaller ratio
 and centres the result, so 1024x768 becomes **960x720 with 160 px black bars**
 on each side, exactly as verified in `work/pillarbox_preview.png`.
 
+### Round 41: the post-click crash is the button's sound dispatch
+
+`ZI_PATCH_BTNSND=1` patches 0x147418 (`ldr r0,[r5,#0xd8]`) to `mov r0,#0`.  The
+release path already handles a null there, and with the patch the game no
+longer faults after a menu click: it keeps presenting (2336 frames instead of
+51) and stays on the menu.
+
+So the crash was `[button+0xd8]` holding 0x5a5e48 (a vtable address) where a
+sound object is expected - the button then calls through it and jumps to 0.
+Forcing null avoids the fault but the click action still does not fire, so the
+sound call is not the action itself.
+
+Next: find who writes 0x5a5e48 into `[button+0xd8]` (a store watch would settle
+it), or make the port supply a valid sound object there.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
