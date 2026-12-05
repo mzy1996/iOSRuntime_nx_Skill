@@ -687,6 +687,26 @@ BaseSoundManager::play being used, then the process aborts (exit 134)
 without a guest fault - next step is to identify the abort (Box2D assertion
 from the unimplemented 2AABB::IsValid, or the sound manager path).
 
+### Round 9-13: why the Chinese button captions are empty
+
+English main menu renders perfectly (CONTINUE / NEW GAME / SURVIVAL / LEVELS /
+OPTIONS), so the caption pipeline works.  In Chinese the captions are empty,
+and the cause is now pinned down:
+
+* the caption strings are correct - forcing CFont::FindChar (0x164b84) to
+  return glyph 1 makes 2-4 marks appear per button, exactly the length of
+  继续 / 新游戏 / 生存模式 / 关卡 / 设置;
+* FindChar is reached with the CJK code points (0x7ee7, 0x65b0, ...) but
+  returns 0, i.e. the font used for the captions has no CJK glyphs;
+* the language menu's own CJK entries do render, so a CJK-capable font exists;
+  the game swaps fonts per language through Fonts/fonts.xml
+  (ChineseEquivalent / JapaneseEquivalent / KoreanEquivalent tags, strings
+  at 0x43481c..0x434844) and CFontManager::GetFont (0x167638), and that
+  substitution is not taking effect in the port.
+
+Next step: trace CFontManager::GetFont / the fonts.xml load and find why the
+Chinese equivalent font is not selected (or not loaded) for the main menu.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

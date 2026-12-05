@@ -1266,6 +1266,12 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
                                    uint32_t delegate_class) {
   (void)argc; (void)argv; (void)principal; (void)delegate_class;
   LOGI(TAG, "UIApplicationMain starting");
+  if (getenv("ZI_PATCH_FINDCHAR") && g_guest_mem) {
+    /* Diagnostic: make CFont::FindChar return glyph 1 for every char. */
+    uint32_t code[2] = {0xE3A00001u, 0xE12FFF1Eu};
+    memcpy(g_guest_mem->arena + 0x164b84, code, sizeof code);
+    LOGI(TAG, "ZI_PATCH_FINDCHAR: patched CFont::FindChar");
+  }
   if (getenv("ZI_PATCH_TOUCHID") && g_guest_mem) {
     /* Diagnostic: make both VirtualButton hit tests report touch id 1. */
     static const struct { gaddr addr; } sites[] = {{0x716a4}, {0x7174c}};
