@@ -1249,6 +1249,19 @@ literally in any game file, so it is computed (base + index*stride with an
 out-of-range index, or a hash), which keeps pointing at the query coordinates
 or the grid metadata rather than at the file bytes.
 
+### Round 53: operator new must zero (and what that revealed)
+
+operator new now zeroes every allocation, matching the device behaviour where
+fresh pages are zero.  The in-level fault changed from ddr=c53049ef to
+ddr=00000000 - i.e. the bogus child pointer was **stale bytes from a
+recycled allocation**, and with zeroing the same slot is simply null.
+
+So the grid node's child array is **never written** by the deserialiser in the
+port: the value was leftover garbage before, and is 0 now.  Both mean the level's
+grid is not being populated, which is the thing to chase next - the level grid
+may be built asynchronously (a loading thread) or by a code path the port does
+not reach.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
