@@ -880,6 +880,23 @@ That mirrors exactly what `CTouchElement::Update` expects
 (`byte[+1] = s_elementByTouch[id] == element[+0x20]`) and keeps the guest's own
 press/release state machine intact.
 
+### Round 27: port-side element assignment (first attempt)
+
+`ui_assign_touch_element()` in uikit.c implements the plan: on press it reads the
+element registry (`count` at 0x5de1b4, data pointer at 0x5de1ac), walks it, and
+for the first enabled element whose `[+0x10..0x1c]` rectangle contains
+`s_touchCurrentX/Y[0]` it publishes `[element+0x20]` into `s_elementByTouch[0]`
+(0x5db010) and sets `[element+0x28] = 0`; release clears both.  Enabled with
+`ZI_ASSIGN_ELEMENTS=1`.
+
+Status: the registry is readable and the converted touch point is right
+(`data=0128eee0 count=647 touch=(512,383)`), but **every entry in that array is
+null or out of range** - the loop never reaches an element.  So the vector at
+0x5de1ac is either not the live element list, or it is rebuilt/cleared between
+the registry update and the touch.  Next: find where the array is filled (the
+`vector<CTouchElement*>` push_back site) or enumerate elements another way (for
+example by scanning the heap for the CTouchElement layout).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

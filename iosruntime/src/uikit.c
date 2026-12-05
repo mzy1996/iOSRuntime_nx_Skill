@@ -1262,6 +1262,61 @@ static void load_main_nib(void) {
   LOGI(TAG, "main nib emulated: window=%08x glView=%08x delegate=%08x", g_window, g_glview, g_delegate);
 }
 
+/* ------------------------------------------------------- touch elements */
+/* The game's CTouchElement keeps its "active" flag equal to
+ * (s_elementByTouch[id] == element[+0x20]); nothing in the guest assigns a
+ * touch to an element, so the port does it: on press pick the topmost enabled
+ * element whose landscape rectangle contains s_touchCurrentX/Y[0], publish its
+ * token in s_elementByTouch[0] and give the element finger id 0.  On release
+ * clear both again. */
+static uint32_t g_assigned_elem;
+
+static void ui_release_touch_element(void) {
+  if (!g_guest_mem || !g_assigned_elem) return;
+  uint32_t zero = 0, neg = 0xFFFFFFFFu;
+  memcpy(g_guest_mem->arena + 0x5db010, &zero, 4);
+  memcpy(g_guest_mem->arena + g_assigned_elem + 0x28, &neg, 4);
+  g_assigned_elem = 0;
+}
+
+static void ui_assign_touch_element(void) {
+  if (!g_guest_mem) return;
+  uint8_t *arena = g_guest_mem->arena;
+  uint32_t data = 0, count = 0;
+  int32_t tx = 0, ty = 0;
+  memcpy(&data, arena + 0x5de1ac, 4);
+  memcpy(&count, arena + 0x5de1b4, 4);
+  memcpy(&tx, arena + 0x5de148, 4);
+  memcpy(&ty, arena + 0x5de15c, 4);
+  LOGI(TAG, "assign: data=%08x count=%u touch=(%d,%d)", data, count, (int)tx, (int)ty);
+  if (!data || count == 0 || count > 512) return;
+  for (uint32_t i = 0; i < count; i++) {
+    uint32_t el = 0;
+    memcpy(&el, arena + data + i * 4, 4);
+    if (!el || el + 0x30 >= g_guest_mem->size) continue;
+    if (i < 8)
+      LOGI(TAG, "  raw[%u] %08x b0=%d b1=%d b2=%d", i, el, (int)arena[el], (int)arena[el + 1],
+           (int)arena[el + 2]);
+    if (arena[el] == 0) continue;
+    int32_t x = 0, y = 0, w = 0, h = 0;
+    memcpy(&x, arena + el + 0x10, 4);
+    memcpy(&y, arena + el + 0x14, 4);
+    memcpy(&w, arena + el + 0x18, 4);
+    memcpy(&h, arena + el + 0x1c, 4);
+    if (i < 8)
+      LOGI(TAG, "  elem[%u] %08x on=%d rect=(%d,%d,%d,%d)", i, el, (int)arena[el], (int)x, (int)y,
+           (int)w, (int)h);
+    if (tx < x || tx >= x + w || ty < y || ty >= y + h) continue;
+    uint32_t token = 0, id = 0;
+    memcpy(&token, arena + el + 0x20, 4);
+    memcpy(arena + 0x5db010, &token, 4);
+    memcpy(arena + el + 0x28, &id, 4);
+    g_assigned_elem = el;
+    LOGI(TAG, "assign touch (%d,%d) -> element %08x", (int)tx, (int)ty, el);
+    return;
+  }
+}
+
 static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_t principal,
                                    uint32_t delegate_class) {
   (void)argc; (void)argv; (void)principal; (void)delegate_class;
@@ -1427,12 +1482,14 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     }
     if (in.touch_active && !prev_touch) {
       ui_touch_deliver(0, in.touch_x, in.touch_y);
+      if (getenv("ZI_ASSIGN_ELEMENTS")) ui_assign_touch_element();
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("down", in.touch_x, in.touch_y);
     } else if (in.touch_active && (in.touch_x != prev_x || in.touch_y != prev_y)) {
       ui_touch_deliver(1, in.touch_x, in.touch_y);
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("move", in.touch_x, in.touch_y);
     } else if (!in.touch_active && prev_touch) {
       ui_touch_deliver(3, prev_x, prev_y);
+      if (getenv("ZI_ASSIGN_ELEMENTS")) ui_release_touch_element();
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("up", prev_x, prev_y);
     }
     if (in.touch_active) {
