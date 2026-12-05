@@ -1136,6 +1136,24 @@ Next: compare with a run where the button is *not* pressed (does it also return
 -123456?) to decide whether the value comes from our touch patch or is the
 engine's normal "no action" value.
 
+### Round 45: the touch cave was clobbering a callee-saved register
+
+`ZI_TOUCH_ACTIVE=9` is the fixed cave: it publishes `s_elementByTouch[0]` and
+sets the element's finger id using only **caller-saved** registers (r1-r3).
+Previously the cave did `mov r5, r0`, and r5 is the control's `this` inside
+`VisualControlButton::Update`, so the button's state machine received a
+corrupted pointer - that is where the bogus `-123456` return value and several
+crashes came from.
+
+With the fix, a tap on "New Game" (language 509, tap at frame 45) runs the whole
+9000-iteration budget: **1509 presented frames, no fault**, and the button shows
+its pressed state.  The click action still does not fire (the button stays
+pressed), so the release-to-action handoff is the remaining gap.
+
+Also note: the work directory had accumulated ~107 GB of PPM frame dumps and
+filled the disk, which truncated some outputs; the old `work/hostdata*`
+directories were deleted.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
