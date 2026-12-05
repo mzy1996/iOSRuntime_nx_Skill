@@ -1331,6 +1331,8 @@ static void ui_assign_touch_element(void) {
  */
 static gaddr g_touch_flag_addr;
 static uint64_t g_release_at_us;
+static const char *g_shim_action;
+static int g_shim_swallow;
 
 static void install_touch_cave(void) {
   if (!g_guest_mem || g_touch_flag_addr) return;
@@ -1530,6 +1532,19 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     setenv("ZI_START_ACTION", "102", 1);
     LOGI(TAG, "ZI_QUICK_START: language 509 then start action 102");
   }
+  if (getenv("ZI_PATCH_CLICK") && g_guest_mem) {
+    /* Diagnostic: the button's click path reads a "sound object" from
+     * [button+0xd8] (which holds a vtable address here) and skips the click if
+     * that object reports busy.  Neutralise the sound lookups so the click
+     * branch runs and returns the action id from [button+0x30]. */
+    uint32_t p1 = 0xE3A01000u; /* mov r1,#0        (0x14730c ldr r1,[r5,#0xd8]) */
+    uint32_t p2 = 0xE3A04000u; /* mov r4,#0        (0x147310 ldrb r4,[r1,#0x24]) */
+    uint32_t p3 = 0xE3A00000u; /* mov r0,#0        (0x147334 ldr r0,[r5,#0xd8]) */
+    memcpy(g_guest_mem->arena + 0x14730c, &p1, 4);
+    memcpy(g_guest_mem->arena + 0x147310, &p2, 4);
+    memcpy(g_guest_mem->arena + 0x147334, &p3, 4);
+    LOGI(TAG, "ZI_PATCH_CLICK: sound checks neutralised so the click returns its action");
+  }
   if (getenv("ZI_PATCH_BTNSND") && g_guest_mem) {
     /* Diagnostic: the menu button's release path loads a sound object from
      * [button+0xd8] and calls through it; in the port that field holds a
@@ -1708,7 +1723,34 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
       in.touch_y = hold_y;
     }
     if (in.touch_active && !prev_touch) {
-      ui_touch_deliver(0, in.touch_x, in.touch_y);
+      /* ZI_MENU_SHIM: the engine's own button dispatch is broken in the port
+       * (it never returns a real action id), so map a tap on the main menu's
+       * buttons straight onto the start-menu actions we can invoke.  The tap
+       * arrives in drawable (view) coordinates; the menu is laid out for the
+       * landscape 1024x768 image, so convert first. */
+      if (getenv("ZI_MENU_SHIM")) {
+        int lx = in.touch_y;            /* landscape x = view y            */
+        int ly = 768 - in.touch_x;      /* landscape y = 768 - view x      */
+        int cell = -1;
+        if (lx > 300 && lx < 730) {
+          if (ly > 260 && ly < 340) cell = 0;      /* Continue   */
+          else if (ly > 345 && ly < 430) cell = 1; /* New Game   */
+          else if (ly > 435 && ly < 520) cell = 2; /* Survival   */
+          else if (ly > 525 && ly < 610) cell = 3; /* Levels     */
+          else if (ly > 615 && ly < 700) cell = 4; /* Options    */
+        }
+        if (cell >= 0) {
+          static const char *const acts[5] = {"100", "102", "104", "106", "108"};
+          LOGI(TAG, "ZI_MENU_SHIM: cell %d -> action %s", cell, acts[cell]);
+          /* Defer until the language transition has settled: firing the start
+           * action while the menu is still switching corrupts its state. */
+          g_shim_action = acts[cell];
+          /* Consume the touch: delivering it to the game perturbs its menu
+           * state machine, which is what made the later start action fault. */
+          g_shim_swallow = 1;
+        }
+      }
+      if (!g_shim_swallow) ui_touch_deliver(0, in.touch_x, in.touch_y);
       if (g_touch_flag_addr) g_guest_mem->arena[g_touch_flag_addr] = 1;
       if (getenv("ZI_ASSIGN_ELEMENTS")) ui_assign_touch_element();
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("down", in.touch_x, in.touch_y);
@@ -1719,7 +1761,8 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
       /* Keep the element's finger id valid for a moment after the release so
        * the control can process the touch-end transition, then drop it. */
       if (g_touch_flag_addr) g_release_at_us = plat_time_us() + 600000u;
-      ui_touch_deliver(3, prev_x, prev_y);
+      if (!g_shim_swallow) ui_touch_deliver(3, prev_x, prev_y);
+      g_shim_swallow = 0;
       if (getenv("ZI_ASSIGN_ELEMENTS")) ui_release_touch_element();
       if (getenv("ZI_CTOUCHPAD")) ctouchpad_event("up", prev_x, prev_y);
     }
@@ -1732,6 +1775,10 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
       prev_y = in.touch_y;
     }
     prev_touch = in.touch_active;
+    if (g_shim_action && plat_frame_count() >= 40) {
+      setenv("ZI_START_ACTION", g_shim_action, 1);
+      g_shim_action = NULL;
+    }
     {
       /* ZI_SELECT_LANG=<actionId>: find the MenuMain_LanguageMenu instance
        * (vtable address point 0x5a695c) and invoke its

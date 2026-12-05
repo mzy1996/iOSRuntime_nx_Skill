@@ -1169,6 +1169,25 @@ own press/release state machine never converts into an action.
 Known-good entry point remains `ZI_QUICK_START=1`, which drives the language
 action and the start action directly.
 
+### Round 47: a port-side menu shim (partly working)
+
+`ZI_MENU_SHIM=1` maps a tap on the five main-menu buttons to the start-menu
+actions the port can invoke directly (100/102/104/106/108, `New Game` = 102).
+The mapping, the deferred action and the touch swallowing all work - the log
+shows `ZI_MENU_SHIM: cell 1 -> action 102` followed by `ZI_START_ACTION`.
+
+It still ends in the same `-[EAGLView drawView:]` fault (`addr=c53049ef`) a few
+seconds later, even though the *pure* `ZI_QUICK_START=1` path (no tap at all)
+reaches the level.  So the tap itself - even when its delivery is suppressed -
+leaves the game in a state that breaks the level start.  The shim is therefore
+kept as a diagnostic and `ZI_QUICK_START=1` stays the supported entry point.
+
+### Round 48 (next)
+
+Diff the two runs around the start action: in the working path the start action
+also fires at ~8.4 s, so compare what the tap changes *before* that point (the
+`in.touch_active` bookkeeping, `hold_until_us`, and any guest-visible state).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
