@@ -1057,6 +1057,22 @@ This is the concrete bug to chase: something writes a vtable address into
 struct-returning HLE call that overwrites the field, or a placement-new path -
 the same class of bug as the earlier r0/r4 cave mistake.
 
+### Round 40: Vita-style widescreen (WIDE_K)
+
+Implemented the Vita port's scheme.  `ZI_WIDE_K=<k>` makes
+`swgl_gl_load_matrixf` scale the projection's clip-x by `k` (the Vita port
+scales the row around the framebuffer centre), and `platform_nx` fills the
+whole 1280x720 framebuffer instead of preserving the 4:3 aspect when the same
+variable is set.  For a 1024x768 drawable the value is **0.75** (= 960/1280):
+
+* the 3D frustum covers 1/k = 1.33x more horizontal field of view, so the
+  scene fills the screen instead of being stretched;
+* UI laid out in the 1024-wide drawable is compressed to the middle 768 and the
+  presentation stretches it back, so HUD/menu keep their size, centred;
+* everything is gated behind `ZI_WIDE_K`, so the default build is unchanged.
+
+Switch NRO builds with the new path (797 314 B).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

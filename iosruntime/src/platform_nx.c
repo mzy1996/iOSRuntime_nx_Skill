@@ -506,6 +506,12 @@ static void blit_scaled(uint8_t *dst, int dst_stride, int dw, int dh,
   if (integer_scale) {
     out_w = sw * k;
     out_h = sh * k;
+  } else if (getenv("ZI_WIDE_K")) {
+    /* Widescreen (the Vita port's WIDE_K scheme): the guest compensates the
+     * horizontal stretch in its projection, so here we fill the screen
+     * completely instead of preserving the 4:3 aspect. */
+    out_w = dw;
+    out_h = dh;
   } else {
     /* Fit exactly, preserving aspect. */
     int sx = (dw * 1024) / sw;
