@@ -657,6 +657,25 @@ Other findings from this pass:
   heap for objects by vtable address point and dumps them (`ZI_DUMP_ELEMS`
   dumps `CTouchElement::s_elementArray`).
 
+### Round 8: the main menu is reached
+
+`ZI_SELECT_LANG=<action>` now also finishes the submenu transition: the action
+is invoked, then ~30 presented frames later `IMenu::Transition_Finish`
+(0x14e7f4) is called on the same instance.  With `ZI_SELECT_LANG=510` the
+screen switches from the language list to the **main menu** (Zombie Infection
+logo, five buttons) with the language set to Korean; with
+`ZI_SELECT_LANG=509` the menu is Chinese - the "More Games" corner already
+renders as "更多游戏！".
+
+Language ids found: 503 English, 504 French, 505 German, 506 Italian,
+507 Spanish, 508 Japanese, 509 Chinese, 510 Korean.
+
+Remaining problem on the menu screen: the five main buttons' labels are empty
+in the Chinese build (the "More Games" texture and the logo render fine), so
+the next step is the CJK text path - the button captions come from
+`CStringTable` through `CFontManager`, and either the Chinese table entry or the
+glyph renderer drops them.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

@@ -30,6 +30,7 @@ extern void swgl_gl_renderbuffer_storage(GLenum target, GLenum internalformat, G
 #include <string.h>
 
 #define TAG "uikit"
+static gaddr g_sel_menu;
 
 extern GuestMem *g_guest_mem;
 extern Cpu *g_cpu;
@@ -1446,17 +1447,23 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
             LOGI(TAG, "ZI_SELECT_LANG: menu=%08x action=%ld", menu, action);
             cpu_call(c, 0x173800, 3, args);
             LOGI(TAG, "ZI_SELECT_LANG: action returned");
-            /* Finish the submenu transition immediately (normally driven by
-             * IMenu::Update over several frames). */
-            {
-              uint32_t fin[1] = {menu};
-              cpu_call(c, 0x14e7f4, 1, fin);
-              LOGI(TAG, "ZI_SELECT_LANG: transition finished");
-            }
+            g_sel_menu = menu;
           } else {
             LOGW(TAG, "ZI_SELECT_LANG: language menu not found");
           }
         }
+      }
+    }
+    if (g_sel_menu) {
+      /* Finish the submenu transition ~30 presented frames after the action,
+       * once the game's own IMenu::Update has advanced it. */
+      static long fin_at = -1;
+      if (fin_at < 0) fin_at = (long)plat_frame_count() + 30;
+      if ((long)plat_frame_count() >= fin_at) {
+        uint32_t fin[1] = {g_sel_menu};
+        LOGI(TAG, "ZI_SELECT_LANG: finishing transition at frame %ld", (long)plat_frame_count());
+        cpu_call(c, 0x14e7f4, 1, fin);
+        g_sel_menu = 0;
       }
     }
     {
