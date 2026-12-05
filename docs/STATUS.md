@@ -1188,6 +1188,30 @@ Diff the two runs around the start action: in the working path the start action
 also fires at ~8.4 s, so compare what the tap changes *before* that point (the
 `in.touch_active` bookkeeping, `hold_until_us`, and any guest-visible state).
 
+### Round 49: the in-level crash is a corrupted grid node pointer
+
+Both entry paths (quick start and the menu shim) fault at the same place inside
+the level, about 20 s in:
+
+```
+guest call 00029998 faulted:  (pc=00000000 addr=c53049ef write=0)
+```
+
+The instruction history ends at
+
+```
+000b8e3c: e5903000   ldr r3,[r0]      ; r0 = c53049ef
+000b8e4c: e593f00c   ldr pc,[r3,#0xc]
+```
+
+and 0x000b8dec is
+`HierarchicalGridNode_Quad<char, -1, 1>::Get(int, int)` - the level's spatial
+grid.  So a grid node pointer has been overwritten with 0xC53049EF (a value that
+looks like floating-point bits, the same signature as earlier corruptions).
+
+Next: find which allocation supplies the grid nodes and whether the node array
+is overrun (a `new[]`/`memset` size mismatch would fit the symptom exactly).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
