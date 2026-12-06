@@ -1357,6 +1357,22 @@ The next probe is the rasteriser: report any draw whose bounding box covers
 ~the whole viewport, with its vertex colour, and compare the camera matrices
 between frame 60 (bright) and frame 120 (black).
 
+### Round 60: full-screen quads are white, and the projection never changes
+
+Two more probes:
+
+* `ZI_TRACE_MAT` shows the projection matrix is **identical** at frames 60
+  (bright) and 120/180 (black) - the camera does not jump, so the black is
+  something drawn on top rather than the view changing.
+* `ZI_TRACE_FULLSCREEN` reports triangles whose bbox covers the viewport: the
+  game draws a full-screen **white, textured** quad every frame
+  (`rgba=(1,1,1,1) tex=2`, bbox 0,0-768,1024).  That is the overlay layer.
+
+So the overlay exists; what changes between the bright and black frames is how
+it is textured/blended.  Next: check what texture 2 is (format/size) and its
+alpha in the black frames - an overlay whose sampled colour becomes black would
+produce exactly this.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

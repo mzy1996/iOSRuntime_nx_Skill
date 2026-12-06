@@ -911,8 +911,26 @@ static inline void frag_shade(const DrawCtx *d, int x, int y, const Frag *f,
 }
 
 /* ------------------------------------------------------------ triangle fill */
+/* ZI_TRACE_FULLSCREEN: report triangles whose screen bounding box covers almost
+ * the whole viewport together with their vertex colour (finds a black overlay). */
+static void trace_fullscreen(const SVtx *a, const SVtx *b, const SVtx *c) {
+  static int on = -1; static int shown;
+  if (on < 0) on = getenv("ZI_TRACE_FULLSCREEN") ? 1 : 0;
+  if (!on || shown > 6) return;
+  float minx = a->x < b->x ? (a->x < c->x ? a->x : c->x) : (b->x < c->x ? b->x : c->x);
+  float maxx = a->x > b->x ? (a->x > c->x ? a->x : c->x) : (b->x > c->x ? b->x : c->x);
+  float miny = a->y < b->y ? (a->y < c->y ? a->y : c->y) : (b->y < c->y ? b->y : c->y);
+  float maxy = a->y > b->y ? (a->y > c->y ? a->y : c->y) : (b->y > c->y ? b->y : c->y);
+  if (maxx - minx < 0.9f * g_gl.width || maxy - miny < 0.9f * g_gl.height) return;
+  shown++;
+  LOGW("gl", "fullscreen tri: rgba=(%g %g %g %g) bbox=(%g,%g)-(%g,%g) tex=%d",
+       a->r * a->invw, a->g * a->invw, a->b * a->invw, a->a * a->invw, minx, miny, maxx, maxy,
+       (int)g_gl.bound_tex[g_gl.active_texture]);
+}
+
 static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SVtx *s2,
                             int level0, bool lin0, int level1, bool lin1) {
+  trace_fullscreen(s0, s1, s2);
   const SVtx *v[3] = {s0, s1, s2};
   int32_t x0 = to_fp(v[0]->x), y0 = to_fp(v[0]->y);
   int32_t x1 = to_fp(v[1]->x), y1 = to_fp(v[1]->y);

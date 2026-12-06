@@ -908,6 +908,18 @@ bool swgl_present(void) {
         pc_history_dump();
       }
     }
+    /* ZI_TRACE_MAT: log the projection matrix at a few presents, to compare a
+     * bright frame with a black one. */
+    {
+      static int mmod = -1;
+      if (mmod < 0) mmod = getenv("ZI_TRACE_MAT") ? 1 : 0;
+      if (mmod && (presents == 60 || presents == 90 || presents == 120 ||
+                   presents == 180)) {
+        const float *pj = g_gl.proj.m[g_gl.proj.top];
+        LOGI("gl", "proj #%u: %g %g %g %g | %g %g %g %g", presents, pj[0], pj[1], pj[2],
+             pj[3], pj[4], pj[5], pj[6], pj[7]);
+      }
+    }
     static int pmod = -1;
     if (pmod < 0) pmod = getenv("ZI_TRACE_GL") ? 1 : 0;
     if (pmod && (presents <= 5 || presents % 60 == 0)) {
