@@ -931,6 +931,19 @@ static void trace_fullscreen(const SVtx *a, const SVtx *b, const SVtx *c) {
 static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SVtx *s2,
                             int level0, bool lin0, int level1, bool lin1) {
   trace_fullscreen(s0, s1, s2);
+  /* ZI_SKIP_OVERLAY: diagnostic - drop viewport-covering triangles so we can
+   * see whether the full-screen overlay is what blacks out the level. */
+  {
+    static int skip = -1;
+    if (skip < 0) skip = getenv("ZI_SKIP_OVERLAY") ? 1 : 0;
+    if (skip) {
+      float minx = s0->x < s1->x ? (s0->x < s2->x ? s0->x : s2->x) : (s1->x < s2->x ? s1->x : s2->x);
+      float maxx = s0->x > s1->x ? (s0->x > s2->x ? s0->x : s2->x) : (s1->x > s2->x ? s1->x : s2->x);
+      float miny = s0->y < s1->y ? (s0->y < s2->y ? s0->y : s2->y) : (s1->y < s2->y ? s1->y : s2->y);
+      float maxy = s0->y > s1->y ? (s0->y > s2->y ? s0->y : s2->y) : (s1->y > s2->y ? s1->y : s2->y);
+      if (maxx - minx >= 0.9f * g_gl.width && maxy - miny >= 0.9f * g_gl.height) return;
+    }
+  }
   const SVtx *v[3] = {s0, s1, s2};
   int32_t x0 = to_fp(v[0]->x), y0 = to_fp(v[0]->y);
   int32_t x1 = to_fp(v[1]->x), y1 = to_fp(v[1]->y);

@@ -1373,6 +1373,18 @@ it is textured/blended.  Next: check what texture 2 is (format/size) and its
 alpha in the black frames - an overlay whose sampled colour becomes black would
 produce exactly this.
 
+### Round 61: the full-screen overlay is not what blacks out the level
+
+`ZI_SKIP_OVERLAY=1` drops every triangle whose bounding box covers the viewport
+(the white textured quad reported by the probe).  The black frames stay black
+(brightness 1.6 at frame 120, 3.4 at the end), so the overlay is innocent.
+
+That leaves the world itself being drawn with nothing visible: same projection,
+draws climbing, colours black.  The most economical next probe is to log, for a
+handful of world triangles in a black frame, their transformed colour and the
+bound texture - that separates "black material/lighting" from "geometry
+off-screen".
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
