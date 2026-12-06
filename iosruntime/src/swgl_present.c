@@ -916,9 +916,10 @@ bool swgl_present(void) {
         sampled++;
         if ((pixels[i] & 0x00FFFFFFu) != 0) nonblack++;
       }
-      LOGI("gl", "present #%u %dx%d draws=%llu tris=%llu tex=%llu nonblack=%zu/%zu", presents, w, h,
+      LOGI("gl", "present #%u %dx%d draws=%llu tris=%llu tex=%llu fbo=%u nonblack=%zu/%zu", presents, w, h,
            (unsigned long long)g_gl.stats.draws, (unsigned long long)g_gl.stats.triangles,
-           (unsigned long long)g_gl.stats.texture_uploads, nonblack, sampled);
+           (unsigned long long)g_gl.stats.texture_uploads, (unsigned)g_gl.cur_fbo, nonblack,
+           sampled);
     }
   }
   /* The iPad app renders into its native portrait drawable and lets the

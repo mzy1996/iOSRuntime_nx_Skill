@@ -1321,6 +1321,26 @@ are (a) a full-screen black overlay drawn by the level's intro state, or
 present path does not show.  Checking whether `cur_fbo` is non-zero during the
 black frames will separate those two.
 
+### Round 58: the off-screen target is not the cause either
+
+The present stats now include the bound FBO:
+
+```
+present #60  fbo=1 nonblack=58158/60495   (bright)
+present #120 fbo=1 nonblack=877/60495    (black)
+present #180 fbo=1 nonblack=10/60495     (black)
+```
+
+The game renders into FBO 1 the whole time - including the bright frames - and
+the present path already shows that target correctly, so a target switch is
+ruled out.  Draws keep climbing (1471 -> 6686) while the image goes black, which
+now really points at a full-screen black quad (or black material state) drawn
+near the end of the frame.
+
+Next: instrument the rasteriser to report any draw whose bounding box covers
+~the whole viewport together with its vertex colour - if a full-screen black
+quad is present, that is the overlay to chase.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
