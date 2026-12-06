@@ -934,6 +934,23 @@ static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SV
                             int level0, bool lin0, int level1, bool lin1) {
   trace_fullscreen(s0, s1, s2);
   {
+    /* ZI_SKIP_BLACK: diagnostic/workaround - drop large black triangles, which
+     * in this game are the full-screen effect layer that blacks out the level. */
+    static int sb = -1;
+    if (sb < 0) sb = getenv("ZI_SKIP_BLACK") ? 1 : 0;
+    if (sb) {
+      float r = s0->r * s0->invw, g = s0->g * s0->invw, b = s0->b * s0->invw;
+      if (r < 0.02f && g < 0.02f && b < 0.02f) {
+        float minx = s0->x < s1->x ? (s0->x < s2->x ? s0->x : s2->x) : (s1->x < s2->x ? s1->x : s2->x);
+        float maxx = s0->x > s1->x ? (s0->x > s2->x ? s0->x : s2->x) : (s1->x > s2->x ? s1->x : s2->x);
+        float miny = s0->y < s1->y ? (s0->y < s2->y ? s0->y : s2->y) : (s1->y < s2->y ? s1->y : s2->y);
+        float maxy = s0->y > s1->y ? (s0->y > s2->y ? s0->y : s2->y) : (s1->y > s2->y ? s1->y : s2->y);
+        float area = (maxx - minx) * (maxy - miny);
+        if (area >= 0.4f * (float)g_gl.width * (float)g_gl.height) return;
+      }
+    }
+  }
+  {
     /* Remember the last triangle covering the screen centre, for the presenter
      * to report: tells us what the viewer actually sees there. */
     float ax = s0->x, ay = s0->y, bx = s1->x, by = s1->y, cx = s2->x, cy = s2->y;

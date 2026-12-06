@@ -180,6 +180,17 @@ GLFN(i_glDisableClientState) {
 }
 
 GLFN(i_glClear) {
+  /* ZI_TRACE_CLEAR: log clears with the current clear colour and the frame. */
+  {
+    static int on = -1;
+    if (on < 0) on = getenv("ZI_TRACE_CLEAR") ? 1 : 0;
+    if (on) {
+      extern unsigned g_swgl_present_count;
+      LOGW("gl", "glClear(0x%x) at present %u colour=(%g %g %g %g)", (unsigned)a0,
+           g_swgl_present_count, g_gl.clear_color[0], g_gl.clear_color[1],
+           g_gl.clear_color[2], g_gl.clear_color[3]);
+    }
+  }
   (void)cpu; (void)a1; (void)a2; (void)a3;
   swgl_gl_clear((GLbitfield)a0);
   return 0;

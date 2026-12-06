@@ -1423,6 +1423,23 @@ Next: watch `setTexture`/sprite colour updates for that sprite (or find the
 127x127-ish texture by name in the level's sprite set) and see which game state
 should bring it back to transparent.
 
+### Round 64: neither skipping black triangles nor tracing clears explains it
+
+Two more negative results:
+
+* `ZI_SKIP_BLACK=1` drops triangles that are both black and cover >=40% of the
+  viewport - the black frames stay black (brightness 1.6 at frame 120).
+* `ZI_TRACE_CLEAR=1` shows the clears are the normal double clear at the start
+  of a frame (`glClear(0x100)` colour 0,0,0,0), nothing mid-frame.
+
+So the final black layer is either drawn through a path that bypasses
+`raster_triangle` (for example a direct blit), or the world geometry is being
+drawn somewhere that never reaches the framebuffer.  Adding the bind-site trace
+(`ZI_TRACE_BIND`) and clear trace gives the next session the hooks to settle it.
+
+Practical state: the level renders correctly for ~70 frames and then a black
+effect layer takes over; the engine keeps running (no fault) for minutes.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
