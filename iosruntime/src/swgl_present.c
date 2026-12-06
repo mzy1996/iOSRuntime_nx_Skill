@@ -920,6 +920,19 @@ bool swgl_present(void) {
              pj[3], pj[4], pj[5], pj[6], pj[7]);
       }
     }
+    /* ZI_TRACE_CENTRE: report the last triangle that covered the screen centre
+     * during the frame that just finished. */
+    {
+      extern float g_ctr_r, g_ctr_g, g_ctr_b;
+      extern int g_ctr_tex, g_ctr_have;
+      static int cmod = -1;
+      if (cmod < 0) cmod = getenv("ZI_TRACE_CENTRE") ? 1 : 0;
+      if (cmod && g_ctr_have) {
+        LOGW("gl", "centre last@%u rgb=(%g %g %g) tex=%d", presents, g_ctr_r, g_ctr_g, g_ctr_b,
+             g_ctr_tex);
+        g_ctr_have = 0;
+      }
+    }
     static int pmod = -1;
     if (pmod < 0) pmod = getenv("ZI_TRACE_GL") ? 1 : 0;
     if (pmod && (presents <= 5 || presents % 60 == 0)) {

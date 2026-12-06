@@ -1385,6 +1385,26 @@ handful of world triangles in a black frame, their transformed colour and the
 bound texture - that separates "black material/lighting" from "geometry
 off-screen".
 
+### Round 62: the last layer over the screen centre changes texture
+
+`ZI_TRACE_CENTRE=1` records, for every presented frame, the last triangle that
+covered the screen centre:
+
+```
+centre last@60  rgb=(1 1 1) tex=29     (bright frame)
+centre last@100 rgb=(0 0 0) tex=90     (black frame)
+```
+
+So the pixel at the centre is covered by a **black quad with texture 90** once
+the level goes dark, while in the bright frames the same slot is a white quad
+with texture 29.  That is a full-screen overlay whose texture/colour changes at
+the transition - the black one has vertex colour (0,0,0), so it paints black
+whatever the texture contains.
+
+Next: find the code that binds texture 90 and draws this quad (watch the guest
+`glBindTexture` with that id, or the sprite that owns it), then look at why it
+stays opaque in the port.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

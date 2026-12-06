@@ -49,6 +49,8 @@ typedef struct RVtx {
   float fog;
 } RVtx;
 
+float g_ctr_r, g_ctr_g, g_ctr_b; int g_ctr_tex, g_ctr_have;
+
 typedef struct SVtx {
   float x, y;       /* pixel coordinates, origin top-left */
   float z;          /* window depth (already depth-ranged) */
@@ -931,6 +933,24 @@ static void trace_fullscreen(const SVtx *a, const SVtx *b, const SVtx *c) {
 static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SVtx *s2,
                             int level0, bool lin0, int level1, bool lin1) {
   trace_fullscreen(s0, s1, s2);
+  {
+    /* Remember the last triangle covering the screen centre, for the presenter
+     * to report: tells us what the viewer actually sees there. */
+    float ax = s0->x, ay = s0->y, bx = s1->x, by = s1->y, cx = s2->x, cy = s2->y;
+    float d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+    if (d != 0.0f) {
+      float w0 = ((by - cy) * (384.0f - cx) + (cx - bx) * (512.0f - cy)) / d;
+      float w1 = ((cy - ay) * (384.0f - cx) + (ax - cx) * (512.0f - cy)) / d;
+      float w2 = 1.0f - w0 - w1;
+      if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
+        g_ctr_r = s0->r * s0->invw;
+        g_ctr_g = s0->g * s0->invw;
+        g_ctr_b = s0->b * s0->invw;
+        g_ctr_tex = (int)g_gl.bound_tex[g_gl.active_texture];
+        g_ctr_have = 1;
+      }
+    }
+  }
   /* ZI_SKIP_OVERLAY: diagnostic - drop viewport-covering triangles so we can
    * see whether the full-screen overlay is what blacks out the level. */
   {
