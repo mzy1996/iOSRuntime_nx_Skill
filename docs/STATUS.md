@@ -1341,6 +1341,22 @@ Next: instrument the rasteriser to report any draw whose bounding box covers
 ~the whole viewport together with its vertex colour - if a full-screen black
 quad is present, that is the overlay to chase.
 
+### Round 59: black frames - what is left to check
+
+Two hypotheses are already excluded: the script fade (statics hold the -999
+idle sentinel) and the off-screen target (FBO 1 is bound in both the bright and
+the black frames, and the present path shows it).  With draws climbing
+(1471 -> 6686) while the image is black, the remaining candidates are:
+
+1. a full-screen black quad drawn late in the frame (overlay), or
+2. the world being drawn with black material/lighting state, or
+3. the camera having moved somewhere that renders nothing visible (geometry
+   submitted but off-screen).
+
+The next probe is the rasteriser: report any draw whose bounding box covers
+~the whole viewport, with its vertex colour, and compare the camera matrices
+between frame 60 (bright) and frame 120 (black).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
