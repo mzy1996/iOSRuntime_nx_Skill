@@ -106,6 +106,15 @@ GLFN(i_glCompressedTexImage2D) {
 }
 
 GLFN(i_glCopyTexImage2D) {
+  {
+    static int on = -1;
+    if (on < 0) on = getenv("ZI_TRACE_COPY") ? 1 : 0;
+    if (on) {
+      extern unsigned g_swgl_present_count;
+      LOGW("gl", "glCopyTexImage2D level=%d fmt=0x%x w=%d at present %u", (int)a1, (unsigned)a2,
+           (int)a3, g_swgl_present_count);
+    }
+  }
   swgl_gl_copy_tex_image_2d((GLenum)a0, (GLint)a1, (GLenum)a2, (GLint)a3,
                             (GLint)cpu_arg(cpu, 4), (GLsizei)cpu_arg(cpu, 5),
                             (GLsizei)cpu_arg(cpu, 6), (GLint)cpu_arg(cpu, 7));
@@ -269,6 +278,17 @@ GLFN(i_glShadeModel) {
 }
 
 GLFN(i_glViewport) {
+  /* ZI_TRACE_VIEWPORT: viewport changes (a shrunken viewport would render the
+   * world into a corner while the HUD still covers the screen). */
+  {
+    static int on = -1;
+    if (on < 0) on = getenv("ZI_TRACE_VIEWPORT") ? 1 : 0;
+    if (on) {
+      extern unsigned g_swgl_present_count;
+      LOGW("gl", "glViewport(%d,%d,%d,%d) at present %u", (int)a0, (int)a1, (int)a2, (int)a3,
+           g_swgl_present_count);
+    }
+  }
   static int trace = -1;
   if (trace < 0) trace = getenv("ZI_TRACE_GL") ? 1 : 0;
   if (trace)

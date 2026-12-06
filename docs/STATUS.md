@@ -1440,6 +1440,24 @@ drawn somewhere that never reaches the framebuffer.  Adding the bind-site trace
 Practical state: the level renders correctly for ~70 frames and then a black
 effect layer takes over; the engine keeps running (no fault) for minutes.
 
+### Round 65: no copy path, no viewport change
+
+Two more negative results:
+
+* `ZI_TRACE_COPY=1`: the game never calls `glCopyTexImage2D` (0 hits), so there
+  is no framebuffer-to-texture copy that could blacken the composite.
+* `ZI_TRACE_VIEWPORT=1`: the viewport stays `0,0,768,1024` throughout (297
+  calls, all the same) - the world is not being squeezed into a corner.
+
+Combined with the earlier results, the black layer must be drawn as ordinary
+triangles *whose colour is black at that point*, and the `ZI_SKIP_BLACK` test
+did not remove it - which suggests it is a **tiled/多-quad overlay** (each quad
+smaller than the 40% area threshold) rather than one full-screen quad.
+
+Next: count centre-covering triangles per frame and their sizes; if the layer is
+a tile grid, log the tile size and the texture, then find the sprite that owns
+it.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
