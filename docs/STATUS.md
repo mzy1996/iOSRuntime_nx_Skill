@@ -1291,6 +1291,23 @@ then the framebuffer goes black (brightness 113 -> 0.1) while the HUD overlay
 keeps drawing.  That looks like a transition the port does not complete (a
 cutscene/movie or a fade waiting on something) rather than a rendering failure.
 
+### Round 56: the black frames still draw the world
+
+With the sound patch the level keeps running, and `ZI_TRACE_GL` shows the
+black frames are *not* idle:
+
+```
+present #60  draws=1566 tris=3069  nonblack=58158/60495
+present #120 draws=4600 tris=11805 nonblack=472/60495
+present #180 draws=6400 tris=30267 nonblack=877/60495
+```
+
+Draw calls and triangles keep growing while the framebuffer goes black, so the
+engine is rendering - the result is either covered by a full-screen black
+overlay or everything is drawn with black material state.  That points at a
+fade/overlay stuck at full opacity (the level intro), or at lighting state the
+port never sets, rather than at missing draw work.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
