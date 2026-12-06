@@ -42,7 +42,22 @@ GLFN(i_glClientActiveTexture) {
   return 0;
 }
 
+extern Cpu *g_cpu;
 GLFN(i_glBindTexture) {
+  /* ZI_TRACE_BIND=<id>: log the guest call site that binds one texture, so an
+   * unknown overlay texture can be traced back to its sprite/code. */
+  {
+    static long want = -2;
+    if (want == -2) {
+      const char *e = getenv("ZI_TRACE_BIND");
+      want = e ? strtol(e, NULL, 0) : -1;
+    }
+    if (want >= 0 && (long)a1 == want && g_cpu) {
+      SwglTexture *t = swgl_tex_get((GLuint)a1);
+      LOGW("gl", "bind tex %ld from guest lr=%08x size=%dx%d", want,
+           (unsigned)g_cpu->r[14], t ? t->level[0].w : -1, t ? t->level[0].h : -1);
+    }
+  }
   (void)cpu;
   swgl_gl_bind_texture((GLenum)a0, (GLuint)a1);
   return 0;

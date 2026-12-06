@@ -1405,6 +1405,24 @@ Next: find the code that binds texture 90 and draws this quad (watch the guest
 `glBindTexture` with that id, or the sprite that owns it), then look at why it
 stays opaque in the port.
 
+### Round 63: the black layer is a 128x128 sprite stretched full-screen
+
+`ZI_TRACE_BIND=<id>` logs the guest caller of `glBindTexture`: the overlay's
+texture (GL id 90) is a **128x128** texture, bound through
+`irr::video::CCommonGLDriver::setTexture` from `loadPVRTexture` and the sprite
+draw path.
+
+Combined with the centre probe, the situation is: the level's world is drawn
+(hundreds of coloured triangles), then a **full-screen quad with vertex colour
+(0,0,0) and this 128x128 texture** is drawn last, painting the screen black.
+In the bright frames the same slot is a white quad with texture 29, so the game
+is deliberately drawing a full-screen "effect" layer whose colour is black at
+that moment - most likely a fade/vision sprite that never clears in the port.
+
+Next: watch `setTexture`/sprite colour updates for that sprite (or find the
+127x127-ish texture by name in the level's sprite set) and see which game state
+should bring it back to transparent.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
