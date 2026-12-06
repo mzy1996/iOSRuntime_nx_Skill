@@ -1308,6 +1308,19 @@ overlay or everything is drawn with black material state.  That points at a
 fade/overlay stuck at full opacity (the level intro), or at lighting state the
 port never sets, rather than at missing draw work.
 
+### Round 57: the script fade is not the cause
+
+`ScriptManager::s_fadeIntensity` (0x5dac8c) and `s_fadeTime` (0x5dac90) are
+**integers** holding the sentinel -999 (bytes `19 fc ff ff`) at both a bright
+frame (60) and a black one (180).  So the script fade is idle and the black
+screen comes from somewhere else.
+
+Given the draw counts keep rising through the black frames, the next suspects
+are (a) a full-screen black overlay drawn by the level's intro state, or
+(b) the game switching to an off-screen target/post-process buffer that the
+present path does not show.  Checking whether `cur_fbo` is non-zero during the
+black frames will separate those two.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
