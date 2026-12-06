@@ -1458,6 +1458,28 @@ Next: count centre-covering triangles per frame and their sizes; if the layer is
 a tile grid, log the tile size and the texture, then find the sprite that owns
 it.
 
+### Round 66: exactly one triangle covers the centre - a full-screen quad
+
+The centre probe now reports the count and the largest area:
+
+```
+centre last@100 rgb=(0 0 0) tex=90 count=1 maxarea=786432
+```
+
+786432 = 768x1024 = the whole viewport, and the count is 1: at that point only
+one triangle covers the screen centre.  So the "scene" at the centre is a single
+full-screen quad (the same pattern holds for the bright frames, where the quad is
+white with texture 29).
+
+That also explains why `ZI_SKIP_OVERLAY` made the frame *black rather than the
+street*: with the quad removed there is nothing else at the centre, i.e. the
+world geometry does not cover the middle of the screen in those frames.
+
+Interpretation: the level is still early in its load - the visible frame is a
+full-screen backing quad (loading/vision layer), and the 3D world is not yet
+composited over it.  The next thing to check is the transition state at ~frame 70
+(what the game thinks it is doing: loading, cutscene, or paused).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
