@@ -342,12 +342,19 @@ static uint32_t view_set_flag(Cpu *c, uint32_t self, uint32_t s, uint32_t v, uin
   (void)self;
   return 0;
 }
-static uint32_t view_layer(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
-  (void)c; (void)s; (void)a2; (void)a3;
+/* Shared CALayer stand-in.  Exposed so the ObjC dispatch can answer `layer`
+ * for guest UIView subclasses that do not implement it themselves (the iPhone
+ * build's EAGLView asks for one and would otherwise get nil). */
+gaddr uikit_shared_layer(void) {
   static gaddr s_layer;
-  (void)self;
   if (!s_layer) s_layer = objc_new_object(g_cls_eagllayer, 0);
   return s_layer;
+}
+
+static uint32_t view_layer(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)s; (void)a2; (void)a3;
+  (void)self;
+  return uikit_shared_layer();
 }
 static uint32_t view_set_tag(Cpu *c, uint32_t self, uint32_t s, uint32_t v, uint32_t a3) {
   (void)c; (void)s; (void)a3;

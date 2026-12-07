@@ -1551,6 +1551,23 @@ Next: dump the object in r2 (vtable address, class) at that point and compare
 with the iPad run, then check whether our view creation path leaves an ivar
 unset for this binary.
 
+### Round 71: layer fallback added; the null call is a C++ virtual dispatch
+
+Two things this round:
+
+* the ObjC dispatch now answers `layer` for guest UIView subclasses that do not
+  implement it (the iPhone build's EAGLView asks for one) - no change to the
+  crash, but one less missing selector;
+* the null call in `drawView:` comes from the C++ side: the code takes the
+  singleton (`CSingletonManager::GetInstance()` -> `[+4]+0x18`, the
+  Application), then dispatches through its vtable.  In the iPhone build the
+  slot it reaches is null.
+
+So the iPhone binary and our host-side `Application` object do not line up: the
+port registers its own class/instance for the singleton while this build expects
+the guest's layout.  Next: log which vtable/slot is used at that call and
+compare the guest Application class layout between the two builds.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

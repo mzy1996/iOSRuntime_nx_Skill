@@ -529,6 +529,12 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
   gaddr cls = rd32(recv);
   Resolved r;
   if (!lookup_dispatch(cls, selname, &r)) {
+    /* Guest UIView subclasses (the iPhone build's EAGLView) may not implement
+     * `layer`; answer with the port's shared CALayer stand-in instead of nil. */
+    if (!strcmp(selname, "layer")) {
+      extern gaddr uikit_shared_layer(void);
+      return (uint32_t)uikit_shared_layer();
+    }
     g_misses++;
     if (g_misses < 200 || (g_misses % 500) == 0) {
       LOGW(TAG, "unrecognized selector -[%s %s] (recv %08x)", objc_class_name(cls), selname, recv);
