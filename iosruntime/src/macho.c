@@ -412,6 +412,10 @@ static int apply_bind_stream(Cpu *cpu_unused, GuestMem *mem, const MachoImage *m
   return applied;
 }
 
+/* True when the loaded image predates LC_DYLD_INFO (the iPhone/iPod builds).
+ * The ObjC layer fallback is only needed for those. */
+bool g_image_legacy;
+
 bool macho_load(MachoImage *m, const char *path, GuestMem *mem) {
   memset(m, 0, sizeof(*m));
   uint8_t *file = NULL;
@@ -545,6 +549,7 @@ bool macho_load(MachoImage *m, const char *path, GuestMem *mem) {
    * from the indirect symbol table so their stubs do not jump to
    * dyld_stub_binder.  Newer images (LC_DYLD_INFO) are already bound above and
    * must not be touched again. */
+  g_image_legacy = !p.dyld.present;
   if (!p.dyld.present) {
     int sp = apply_symbol_pointers(mem, m, &p, p.data, p.size);
     if (sp) LOGI(TAG, "%d symbol pointers bound from the indirect table", sp);

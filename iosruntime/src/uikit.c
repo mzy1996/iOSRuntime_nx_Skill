@@ -1556,6 +1556,14 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     memcpy(g_guest_mem->arena + 0x28f734, code, sizeof code);
     LOGI(TAG, "ZI_PATCH_SND: BaseSoundManager::play disabled (silent)");
   }
+  if (getenv("ZI_PATCH_GLIVE") && g_guest_mem) {
+    /* GLive is the online/ads subsystem; without a network it ends up calling a
+     * null callback from CXPlayerManager::Update (0x1aae34) and takes the frame
+     * down.  Skip its update entirely. */
+    uint32_t code[2] = {0xE3A00000u, 0xE12FFF1Eu};
+    memcpy(g_guest_mem->arena + 0x1aae34, code, sizeof code);
+    LOGI(TAG, "ZI_PATCH_GLIVE: CXPlayerManager::Update disabled");
+  }
   if (getenv("ZI_PATCH_GRID") && g_guest_mem) {
     /* Diagnostic: HierarchicalGridNode_Quad::Get returns null.  The level's
      * spatial grid hands out a bogus node pointer about 20 s into the level;

@@ -1648,6 +1648,18 @@ callback.  Earlier runs of the same configuration reached the level, so this is
 either a latent bug that the recent allocation/zeroing changes exposed, or a
 timing-dependent path (GLive login) that the quick-start action now races.
 
+### Round 76: GLive update was the flaky splash crash
+
+`CXPlayerManager::Update` (0x1aae34) is the GLive/online subsystem; without a
+network it ends up calling a null callback and takes the frame down a couple of
+seconds into the splash (intermittently, which is why earlier runs sometimes got
+past it).
+
+`ZI_PATCH_GLIVE=1` replaces its entry with `return 0`.  With that patch the iPad
+build runs the whole 2001-frame budget (~290 s, 454 presents) with **no fault**.
+
+The black frames remain: brightness 113 at frame 60, 0.1 from ~frame 80 on.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

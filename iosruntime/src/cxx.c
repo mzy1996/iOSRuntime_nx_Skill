@@ -168,7 +168,7 @@ static uint32_t h_new(Cpu *cpu, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t 
   /* The game uses `new T[]` and relies on freshly mapped pages being zero (a
    * common console idiom).  Our allocator recycles memory, so stale bytes can
    * surface as corrupt pointers; zero every allocation to match the device. */
-  if (p) memset(g2h(g_guest_mem, p), 0, a0 ? a0 : 1);
+  if (p && !getenv("ZI_NO_NEW_ZERO")) memset(g2h(g_guest_mem, p), 0, a0 ? a0 : 1);
   if (!p) {
     g_new_failures++;
     LOGE(TAG, "operator new(%u) failed (guest heap exhausted)", a0);
