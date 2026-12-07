@@ -1480,6 +1480,18 @@ full-screen backing quad (loading/vision layer), and the 3D world is not yet
 composited over it.  The next thing to check is the transition state at ~frame 70
 (what the game thinks it is doing: loading, cutscene, or paused).
 
+### Round 67: IsInLoading is never called; the centre probe needs care
+
+`Application::IsInLoading` (0x2b66c) is never reached during the level (0 watch
+hits), so the black frame is not that loading flag.
+
+A caution about the centre probe: it reports `count=1` even for the bright
+"street" frames, which cannot be right for a real 3D scene (buildings and ground
+should cover the centre several times over).  The barycentric containment test in
+the probe is therefore suspect, and the earlier "one full-screen quad" conclusion
+should be re-checked with a directly rasterised read-back (sample the colour
+buffer centre in `swgl_present`, which is unambiguous).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
