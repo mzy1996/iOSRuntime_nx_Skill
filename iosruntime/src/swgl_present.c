@@ -943,7 +943,7 @@ bool swgl_present(void) {
         const char *e = getenv("ZI_TRACE_STATE");
         want = e ? strtol(e, NULL, 0) : -1;
       }
-      if (want >= 0 && (long)presents == want) {
+      if (want >= 0 && ((long)presents == want || (long)presents == want + 40)) {
         LOGW("gl", "state@%u scissor=%d [%d,%d %d x %d] depth_mask=%d alpha_test=%d (ref=%g) "
              "color_mask=%d%d%d%d blend=%d tex=%d%d", presents, (int)g_gl.scissor_test,
              g_gl.scissor[0], g_gl.scissor[1], g_gl.scissor[2], g_gl.scissor[3],
@@ -951,6 +951,10 @@ bool swgl_present(void) {
              (int)g_gl.color_mask[0], (int)g_gl.color_mask[1], (int)g_gl.color_mask[2],
              (int)g_gl.color_mask[3], (int)g_gl.blend_enabled, (int)g_gl.tex_enabled[0],
              (int)g_gl.tex_enabled[1]);
+        const float *mv = g_gl.mv.m[g_gl.mv.top];
+        LOGW("gl", "modelview@%u: %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g", presents,
+             mv[0], mv[1], mv[2], mv[3], mv[4], mv[5], mv[6], mv[7], mv[8], mv[9], mv[10], mv[11],
+             mv[12], mv[13], mv[14], mv[15]);
       }
     }
     /* ZI_TRACE_TEXSET: track the distinct set of textures used per frame; a

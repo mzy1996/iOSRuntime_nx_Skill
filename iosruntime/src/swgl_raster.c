@@ -51,7 +51,7 @@ typedef struct RVtx {
 
 uint64_t g_frame_tex_mask_lo, g_frame_tex_mask_hi;
 unsigned g_black_draws;
-unsigned g_black_tris, g_total_tris, g_black_frame;
+unsigned g_black_tris, g_total_tris, g_black_frame, g_degen_tris;
 float g_ctr_r, g_ctr_g, g_ctr_b; int g_ctr_tex, g_ctr_have;
 int g_ctr_count; float g_ctr_maxarea; float g_ctr_a;
 
@@ -925,6 +925,12 @@ static inline void frag_shade(const DrawCtx *d, int x, int y, const Frag *f,
 /* ZI_TRACE_BLACKVTX: count every triangle whose vertex colour is black, per
  * presented frame - the black overlay is drawn as strips, so a bbox filter
  * misses most of it. */
+/* Count degenerate (sub-2px on one edge) triangles per frame. */
+void g_count_degen(float w, float h) {
+  extern unsigned g_degen_tris;
+  if (w < 2.0f && h < 2.0f) g_degen_tris++;
+}
+
 void g_count_black_tri(float r, float g, float b) {
   static int on = -1;
   if (on < 0) on = getenv("ZI_TRACE_BLACKVTX") ? 1 : 0;
@@ -934,7 +940,8 @@ void g_count_black_tri(float r, float g, float b) {
   extern unsigned g_black_frame;
   if (g_black_frame != g_swgl_present_count) {
     if (g_black_frame)
-      LOGW("gl", "present %u: black=%u total=%u", g_black_frame, g_black_tris, g_total_tris);
+      LOGW("gl", "present %u: black=%u total=%u degen=%u", g_black_frame, g_black_tris,
+           g_total_tris, g_degen_tris);
     g_black_frame = g_swgl_present_count;
     g_black_tris = 0;
     g_total_tris = 0;
@@ -1046,6 +1053,18 @@ static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SV
     }
   }
   g_count_black_tri(s0->r * s0->invw, s0->g * s0->invw, s0->b * s0->invw);
+  {
+    float bx1 = s0->x, bx2 = s0->x, by1 = s0->y, by2 = s0->y;
+    if (s1->x < bx1) bx1 = s1->x;
+    if (s1->x > bx2) bx2 = s1->x;
+    if (s2->x < bx1) bx1 = s2->x;
+    if (s2->x > bx2) bx2 = s2->x;
+    if (s1->y < by1) by1 = s1->y;
+    if (s1->y > by2) by2 = s1->y;
+    if (s2->y < by1) by1 = s2->y;
+    if (s2->y > by2) by2 = s2->y;
+    g_count_degen(bx2 - bx1, by2 - by1);
+  }
   {
     /* ZI_SKIP_BLACK: diagnostic/workaround - drop large black triangles, which
      * in this game are the full-screen effect layer that blacks out the level. */

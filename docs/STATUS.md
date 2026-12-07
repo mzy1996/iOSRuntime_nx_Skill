@@ -2040,6 +2040,30 @@ Two follow-up experiments, both negative:
 That points the next investigation at the **model-view matrix / vertex transform**
 after the transition (the projection matrix was already shown to be unchanged).
 
+### Round 92: triangle degeneracy is not the difference
+
+Added a per-frame degenerate counter (triangles whose screen bounding box is
+smaller than 2x2 px):
+
+```
+present 56 : black=2  total=187 degen=114   (bright frame)
+present 169: black=11 total=587 degen=340   (black frame)
+```
+
+The *proportion* is the same (~60% in both), so the world is not collapsing into
+degenerate geometry after the transition - the earlier "the geometry must be
+off-screen" hypothesis is not supported either.
+
+Also checked: the modelview matrix sampled at present time is identity in both
+cases (that is the 2D HUD pass, so it says nothing about the 3D pass).
+
+Summary of what the black frame is, after 20+ rounds of elimination: a
+full-screen quad with black vertex colour, alpha 1, bound to a texture id the
+game has already deleted, painted twice per frame over a scene that keeps being
+submitted with a normal triangle profile.  Everything else (fade, FBO, camera,
+clear, viewport, copy, depth, GL state, blend factors, missing-texture skip,
+degenerate geometry) has been ruled out with data recorded in this file.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
