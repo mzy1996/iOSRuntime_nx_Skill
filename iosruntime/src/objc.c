@@ -532,6 +532,18 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
     /* Guest UIView subclasses (the iPhone build's EAGLView) may not implement
      * `layer`; answer with the port's shared CALayer stand-in instead of nil. */
     extern bool g_image_legacy;
+    /* Guest view-controller subclasses do not inherit from our host
+     * UIViewController stand-in, so selectors we only register there are never
+     * found.  Answer the harmless movie-presentation/dismissal ones here. */
+    if (!strcmp(selname, "stringByReplacingOccurrencesOfString:withString:")) {
+      extern uint32_t fnd_string_replacing(Cpu *, uint32_t, uint32_t, uint32_t, uint32_t);
+      return fnd_string_replacing(cpu, recv, sel, a2, a3);
+    }
+    if (!strcmp(selname, "dismissMoviePlayerViewControllerAnimated") ||
+        !strcmp(selname, "presentMoviePlayerViewControllerAnimated:") ||
+        !strcmp(selname, "dismissModalViewControllerAnimated:")) {
+      return 0;
+    }
     if (!strcmp(selname, "layer") && g_image_legacy && !getenv("ZI_NO_LAYER_FB")) {
       extern gaddr uikit_shared_layer(void);
       return (uint32_t)uikit_shared_layer();

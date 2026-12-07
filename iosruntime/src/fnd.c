@@ -492,7 +492,7 @@ static uint32_t str_appendingformat(Cpu *c, uint32_t self, uint32_t s, uint32_t 
   (void)c;
   return self;
 }
-static uint32_t str_replacing(Cpu *c, uint32_t self, uint32_t s, uint32_t target, uint32_t repl) {
+static uint32_t str_replacing_impl(Cpu *c, uint32_t self, uint32_t s, uint32_t target, uint32_t repl) {
   (void)c; (void)s;
   uint32_t l;
   const char *src = string_data(self, &l);
@@ -530,6 +530,14 @@ static uint32_t str_replacing(Cpu *c, uint32_t self, uint32_t s, uint32_t target
   free(out);
   return res ? h2g(g_guest_mem, res) : 0;
 }
+
+/* Exported so the ObjC dispatcher can serve this selector for guest string
+ * subclasses whose superclass chain never reaches our host NSString. */
+uint32_t fnd_string_replacing(Cpu *c, uint32_t self, uint32_t s, uint32_t target,
+                             uint32_t repl) {
+  return str_replacing_impl(c, self, s, target, repl);
+}
+
 static uint32_t str_components(Cpu *c, uint32_t self, uint32_t s, uint32_t sep, uint32_t a3) {
   (void)c; (void)s; (void)a3;
   uint32_t l;
@@ -972,7 +980,7 @@ static const ObjcMethod m_nsstring[] = {
     {"stringByAppendingString:", str_appending},
     {"stringByAppendingFormat:", str_appendingformat},
     {"stringByAppendingPathComponent:", str_appending},
-    {"stringByReplacingOccurrencesOfString:withString:", str_replacing},
+    {"stringByReplacingOccurrencesOfString:withString:", str_replacing_impl},
     {"componentsSeparatedByString:", str_components},
     {"substringToIndex:", str_substring},
     {"substringFromIndex:", str_substring},

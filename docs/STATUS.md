@@ -2123,6 +2123,22 @@ Measured cutscene parameters (for the video work): H.264 **Baseline** profile,
 level 2.1, **480x320**, 33.7 s per clip, AAC audio - trivial for software
 decoding, so NVDEC is not warranted.
 
+### Round 95: guest-class selector fallbacks - zero unresolved selectors now
+
+The ObjC dispatcher now answers, for receivers whose class chain never reaches
+our host stand-ins (guest subclasses such as `CutSceneViewController` and the
+guest NSString subclasses):
+
+* `dismissMoviePlayerViewControllerAnimated`, `presentMoviePlayerViewControllerAnimated:`,
+  `dismissModalViewControllerAnimated:` -> 0
+* `stringByReplacingOccurrencesOfString:withString:` -> routed to the real
+  implementation (`fnd_string_replacing`, exported from `fnd.c`)
+
+After this a full run reports **no "unrecognized selector" lines at all**
+(previously 4-5 per run).  The run is stable at ~175 frames, and the picture is
+still black from ~frame 79 on, so the missing selectors were noise rather than the
+cause of the black frame.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
