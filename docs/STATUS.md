@@ -2188,6 +2188,28 @@ play (see Round 96), and the callback that consumes the "finished" notification 
 exactly what the port cannot satisfy yet.  Implementing playback (or faithfully
 emulating its state transitions) is the unblocking step.
 
+### Round 98: a real playback clock for cutscenes (behind ZI_MOVIE_CLOCK)
+
+Implemented the "plausible player state" the cutscene callback needs:
+
+* `m4v_duration_seconds()` - a minimal MP4 scan for `moov`/`mvhd` that returns the
+  clip length (falls back to the measured 33.7 s when the URL cannot be decoded,
+  because the guest passes an NSString our `host_cstr` does not always read);
+* `g_movie_duration` / `g_movie_started` / `g_movie_playing` plus
+  `media_tick()`, which posts `MPMoviePlayerPlaybackDidFinishNotification` once
+  the clock elapses;
+* `-duration`, `-currentPlaybackTime` (float, seconds), `-playbackState`
+  (1 while playing, 0 after) now report those values instead of zero.
+
+With `ZI_MOVIE_CLOCK=1` the log shows the clock starting
+(`MPMoviePlayerController play: clock 33.70 s`) but the run **crashes at 522 ms**,
+i.e. simply *not* delivering the immediate notification is enough to break the
+game.  So the cutscene path is not satisfied by a clock alone - it genuinely
+depends on the movie being shown.
+
+Default behaviour is unchanged and stable (171 frames, no fault).  The clock code
+stays behind the flag as the foundation for real playback.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

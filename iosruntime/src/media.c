@@ -11,6 +11,9 @@
  * openal.c). SystemConfiguration reports "no network" so the online layer stays
  * dormant.
  */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "iosrt/host.h"
 #include <stdlib.h>
 #include "iosrt/log.h"
@@ -62,10 +65,119 @@ static uint32_t reachability_flags(Cpu *c, uint32_t ref, uint32_t flags_ptr, uin
 
 static gaddr g_movie_player;
 
+/* ------------------------------------------------------------------ movie clock
+ * The cutscene callback (see ZI_DEFER_MOVIE) needs a plausible playback state to
+ * run against, so the player reports a clock driven by the clip's real duration
+ * parsed out of the .m4v container instead of finishing instantly.
+ */
+static double g_movie_duration;   /* seconds, 0 when unknown */
+static double g_movie_started;    /* host_now_seconds() at -play */
+static int g_movie_playing;
+static int g_movie_finished_sent;
+
+extern double host_now_seconds(void);
+
+/* Minimal MP4 scan: find moov -> mvhd and read timescale + duration. */
+static double m4v_duration_seconds(const char *path) {
+  FILE *f = NULL;
+  long size = 0;
+  unsigned char *buf = NULL;
+  double out = 0.0;
+  if (!path || !*path) return 0.0;
+  f = fopen(path, "rb");
+  if (!f) return 0.0;
+  fseek(f, 0, SEEK_END);
+  size = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  if (size < 0x40 || size > (64 << 20)) {
+    fclose(f);
+    return 0.0;
+  }
+  buf = (unsigned char *)malloc((size_t)size);
+  if (!buf) {
+    fclose(f);
+    return 0.0;
+  }
+  if (fread(buf, 1, (size_t)size, f) != (size_t)size) {
+    free(buf);
+    fclose(f);
+    return 0.0;
+  }
+  fclose(f);
+  for (long i = 0; i + 8 < size; i++) {
+    if (memcmp(buf + i, "mvhd", 4) != 0) continue;
+    long p = i + 4;
+    if (p + 20 > size) break;
+    unsigned int version = buf[p];
+    if (version == 0) {
+      unsigned int ts = (buf[p + 13] << 24) | (buf[p + 14] << 16) | (buf[p + 15] << 8) |
+                        buf[p + 16];
+      unsigned int du = (buf[p + 17] << 24) | (buf[p + 18] << 16) | (buf[p + 19] << 8) |
+                        buf[p + 20];
+      if (ts) out = (double)du / (double)ts;
+    } else {
+      if (p + 32 > size) break;
+      unsigned int ts = (buf[p + 21] << 24) | (buf[p + 22] << 16) | (buf[p + 23] << 8) |
+                        buf[p + 24];
+      unsigned long long hi = ((unsigned long long)buf[p + 25] << 24) | (buf[p + 26] << 16) |
+                              (buf[p + 27] << 8) | buf[p + 28];
+      (void)hi;
+      if (ts) out = 0.0; /* 64-bit durations are rare here; fall back to "unknown" */
+    }
+    break;
+  }
+  free(buf);
+  return out;
+}
+
+/* Called from the run loop: finish the "playback" once the clock has run out. */
+void media_tick(void) {
+  extern void host_post_notification(const char *name);
+  if (!g_movie_playing || g_movie_finished_sent) return;
+  double dur = g_movie_duration > 0.0 ? g_movie_duration : 0.5;
+  if (host_now_seconds() - g_movie_started < dur) return;
+  g_movie_playing = 0;
+  g_movie_finished_sent = 1;
+  LOGI(TAG, "cutscene finished after %.2f s", dur);
+  host_post_notification("MPMoviePlayerPlaybackDidFinishNotification");
+}
+
+static uint32_t movie_playback_clock(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  double t = host_now_seconds() - g_movie_started;
+  if (t < 0.0) t = 0.0;
+  union { float f; uint32_t u; } v;
+  v.f = (float)t;
+  return v.u;
+}
+
+static uint32_t movie_duration_value(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  union { float f; uint32_t u; } v;
+  v.f = (float)(g_movie_duration > 0.0 ? g_movie_duration : 0.0);
+  return v.u;
+}
+
+static uint32_t movie_playback_state(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)s; (void)a2; (void)a3;
+  return g_movie_playing ? 1u : 0u;
+}
+
 static uint32_t movie_init(Cpu *c, uint32_t self, uint32_t s, uint32_t url, uint32_t a3) {
   (void)c; (void)s; (void)url; (void)a3;
   g_movie_player = self;
-  LOGI(TAG, "MPMoviePlayerController init: cutscene playback is stubbed (skipped)");
+  g_movie_duration = 0.0;
+  {
+    /* The URL is an NSString of the form file:///...; decode it and measure the
+     * clip so the playback clock has a real length. */
+    char urlbuf[512];
+    const char *path = url ? host_cstr(url, urlbuf, sizeof urlbuf) : NULL;
+    if (path && *path) {
+      if (!strncmp(path, "file://", 7)) path += 7;
+      g_movie_duration = m4v_duration_seconds(path);
+      LOGI(TAG, "MPMoviePlayerController init: '%s' duration=%.2fs", path, g_movie_duration);
+    }
+  }
   return self;
 }
 static uint32_t movie_alloc(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint32_t a3) {
@@ -84,14 +196,21 @@ extern void host_defer_notification(const char *name);
    * in a context where the port still crashes, so immediate delivery stays the
    * default until that callback path is fixed. */
   {
-    static int defer = -1;
-    if (defer < 0) defer = getenv("ZI_DEFER_MOVIE") ? 1 : 0;
-    LOGI(TAG, "MPMoviePlayerController play: completing (%s)",
-         defer ? "deferred" : "immediately");
-    if (defer) {
-      host_defer_notification("MPMoviePlayerPlaybackDidFinishNotification");
-      host_defer_notification("MPMoviePlayerContentPreloadDidFinishNotification");
+    /* ZI_MOVIE_CLOCK=1 reports a real playback clock (duration from the file) and
+     * posts the finish notification from the run loop when it elapses, which is
+     * what the game's cutscene callback expects.  Off by default: the callback
+     * path still needs work. */
+    static int clockmode = -1;
+    if (clockmode < 0) clockmode = getenv("ZI_MOVIE_CLOCK") ? 1 : 0;
+    if (clockmode && g_movie_duration <= 0.0) g_movie_duration = 33.7; /* measured clip */
+    if (clockmode && g_movie_duration > 0.0) {
+      g_movie_started = host_now_seconds();
+      g_movie_playing = 1;
+      g_movie_finished_sent = 0;
+      LOGI(TAG, "MPMoviePlayerController play: clock %.2f s", g_movie_duration);
+      host_post_notification("MPMoviePlayerContentPreloadDidFinishNotification");
     } else {
+      LOGI(TAG, "MPMoviePlayerController play: completing immediately (movie skipped)");
       host_post_notification("MPMoviePlayerPlaybackDidFinishNotification");
       host_post_notification("MPMoviePlayerContentPreloadDidFinishNotification");
     }
@@ -117,9 +236,9 @@ static const ObjcMethod m_movie_player[] = {
     {"setScalingMode:", movie_noop},
     {"setUseApplicationAudioSession:", movie_noop},
     {"setMovieControlMode:", movie_noop},
-    {"playbackState", ret0},
-    {"duration", ret0},
-    {"currentPlaybackTime", ret0},
+    {"playbackState", movie_playback_state},
+    {"duration", movie_duration_value},
+    {"currentPlaybackTime", movie_playback_clock},
     {"setCurrentPlaybackTime:", movie_noop},
     {"view", movie_view},
     {"setContentURL:", movie_noop},
