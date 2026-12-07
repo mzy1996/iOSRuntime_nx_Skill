@@ -2302,6 +2302,31 @@ the cutscene frames themselves have not yet been captured on screen (the frames 
 can dump are from before the clip starts).  Next: confirm the clip is visible
 during playback and then chase that crash.
 
+### Round 103: debugger status on this machine
+
+* WinDbg is installed (`C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2612.1001.0_x64__...`),
+  but launching its `cdb.exe` from the agent's sandbox fails with
+  `0x80070057 (E_INVALIDARG)` - the WindowsApps package cannot be started from
+  this context.
+* An in-process **vectored exception handler** was added to `main_host.c`
+  (`AddVectoredExceptionHandler`): it prints the exception code, the faulting
+  address relative to the module base and a frame-pointer walk.
+  It does **not** fire for this crash, and the log simply stops after the last
+  `NSTimer created ... drawView:` line without the runtime's usual shutdown
+  messages - so the process is going down in a way that bypasses both the handler
+  and the normal exit path (or stderr is lost with it).
+
+To get the stack, run WinDbg **manually** (outside the sandbox):
+
+```
+cdb -g -G -c "g; kb; q" -- build_host_dev\zombie.exe
+```
+
+with `ZI_DATA`, `ZI_QUICK_START=1`, `ZI_MOVIE_VIDEO=1`,
+`ZI_CUTSCENE_DIR=work/frames_cut` in the environment.  The binary is built with
+DWARF, so the addresses can also be resolved with
+`addr2line -e build_host_dev\zombie.exe -f -C <addr>`.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
