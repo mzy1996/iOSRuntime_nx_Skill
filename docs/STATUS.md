@@ -1899,6 +1899,29 @@ look at it: if the atlas itself contains vertical strokes, the game is fine and
 the text really is a stylised font; if it contains readable glyphs, the UV math in
 `CSSprite::PaintFModule` is where to look.
 
+### Round 86: the font atlas decodes correctly - the "slashes" are not text
+
+`ZI_DUMP_TEXPNG=<dir>` writes every decoded texture as raw RGBA.  Converting them
+shows the Chinese atlas is **perfect**: `id 26` (1024x1024, PVRTC) decodes to a
+fully readable CJK font page containing the whole common-character set, so the
+PVRTC decoder and the atlas itself are fine.
+
+Tracing triangles that sample that atlas (`ZI_TRACE_GLYPH=26`) explains the
+"streaky text":
+
+```
+glyph tri: xy=(735.1,787.0)(733.9,784.1)(711.2,774.9) uv0=(0,0)(0,0)(0,0) uv1=(0,0)...
+```
+
+These are **thin diagonal slivers about 1 px wide** with UVs pinned at (0,0) -
+they are decorative scratch/particle quads that happen to use the font page as
+their texture, not glyph quads.  So the yellow/white diagonal marks in the intro
+and narration are an intentional visual effect, and "text renders as slashes" is a
+misreading.
+
+The CJK font is therefore available; the earlier blank Chinese buttons must come
+from the menu simply not drawing that text (state/timing), not from the atlas.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

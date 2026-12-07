@@ -480,6 +480,23 @@ void swgl_gl_compressed_tex_image_2d(GLenum target, GLint level, GLenum format,
         t->level[level].pixels[i] = swgl_pack_rgba(255, 0, 255, 255);
     }
     {
+      /* ZI_DUMP_TEXPNG=<dir>: write each decoded texture as a raw RGBA file so
+       * it can be inspected as an image (the font atlas, for instance). */
+      static int pmode = -1, pdumped;
+      if (pmode < 0) pmode = getenv("ZI_DUMP_TEXPNG") ? 1 : 0;
+      if (pmode && level == 0 && pdumped < 24 && t->level[level].pixels) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/rgba_%d_id%u_%dx%d.raw", getenv("ZI_DUMP_TEXPNG"),
+                 pdumped, t->id, width, height);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+          fwrite(t->level[level].pixels, 4, (size_t)width * (size_t)height, f);
+          fclose(f);
+        }
+        pdumped++;
+      }
+    }
+    {
       /* ZI_FLAT_TEX turns every decoded texture into a flat colour so the
        * sprite geometry can be judged independently of the texture data. */
       static int fmode = -1;

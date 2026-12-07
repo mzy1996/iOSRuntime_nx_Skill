@@ -1010,6 +1010,28 @@ static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SV
                             int level0, bool lin0, int level1, bool lin1) {
   trace_fullscreen(s0, s1, s2);
   trace_draw_caller(s0, s1, s2);
+  {
+    /* ZI_TRACE_GLYPH=<texid>: dump the screen quad and UV rect of triangles that
+     * sample one texture - used to see whether glyph quads get sane UVs. */
+    static long want = -2;
+    if (want == -2) {
+      const char *e = getenv("ZI_TRACE_GLYPH");
+      want = e ? strtol(e, NULL, 0) : -1;
+    }
+    uint32_t bt = g_gl.bound_tex[g_gl.active_texture < SWGL_MAX_TEX_UNITS ? g_gl.active_texture : 0];
+    if (want >= 0 && (long)bt == want) {
+      static int shown;
+      if (shown < 8) {
+        shown++;
+        LOGW("gl", "glyph tri: xy=(%g,%g)(%g,%g)(%g,%g) uv0=(%g,%g)(%g,%g)(%g,%g) uv1=(%g,%g)(%g,%g)(%g,%g)",
+             s0->x, s0->y, s1->x, s1->y, s2->x, s2->y,
+             s0->u0 * s0->invw, s0->v0 * s0->invw, s1->u0 * s1->invw, s1->v0 * s1->invw,
+             s2->u0 * s2->invw, s2->v0 * s2->invw,
+             s0->u1 * s0->invw, s0->v1 * s0->invw, s1->u1 * s1->invw, s1->v1 * s1->invw,
+             s2->u1 * s2->invw, s2->v1 * s2->invw);
+      }
+    }
+  }
   g_count_black_tri(s0->r * s0->invw, s0->g * s0->invw, s0->b * s0->invw);
   {
     /* ZI_SKIP_BLACK: diagnostic/workaround - drop large black triangles, which
