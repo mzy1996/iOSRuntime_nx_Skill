@@ -349,6 +349,23 @@ void hle_invoke(Cpu *cpu, gaddr thunk) {
                                uint32_t a1, uint32_t a2, uint32_t a3);
     step_trace_hle(imp->name, result, lr, cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3]);
   }
+  /* ZI_TRACE_IMPORTS=<max>: log every HLE import call with its arguments and the
+   * value it returned, in order.  Used to find the call that hands the game a
+   * null object during start-up. */
+  {
+    static int limit = -2;
+    static int shown;
+    if (limit == -2) {
+      const char *e = getenv("ZI_TRACE_IMPORTS");
+      limit = e ? atoi(e) : -1;
+      if (e && limit == 0) limit = 400;
+    }
+    if (limit > 0 && shown < limit) {
+      shown++;
+      LOGI(TAG, "IMPCALL #%d %s(a0=%08x a1=%08x a2=%08x a3=%08x) = %08x lr=%08x", shown, imp->name,
+           cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3], result, lr);
+    }
+  }
   if (cpu->tail_call) {
     /* The handler redirected execution into guest code (objc_msgSend). The
      * registers are the method's arguments: in particular r0 is `self` and

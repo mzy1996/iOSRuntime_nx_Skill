@@ -541,9 +541,11 @@ bool macho_load(MachoImage *m, const char *path, GuestMem *mem) {
     LOGW(TAG, "image has no LC_DYLD_INFO: import slots were not resolved");
   }
 
-  /* Old-style (pre-bound) binaries: fill the lazy/non-lazy symbol pointers from
-   * the indirect symbol table so their stubs do not jump to dyld_stub_binder. */
-  {
+  /* Old-style (pre-bound) binaries only: fill the lazy/non-lazy symbol pointers
+   * from the indirect symbol table so their stubs do not jump to
+   * dyld_stub_binder.  Newer images (LC_DYLD_INFO) are already bound above and
+   * must not be touched again. */
+  if (!p.dyld.present) {
     int sp = apply_symbol_pointers(mem, m, &p, p.data, p.size);
     if (sp) LOGI(TAG, "%d symbol pointers bound from the indirect table", sp);
   }

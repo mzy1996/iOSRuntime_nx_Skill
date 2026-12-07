@@ -955,12 +955,12 @@ static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SV
     /* Remember the last triangle covering the screen centre, for the presenter
      * to report: tells us what the viewer actually sees there. */
     float ax = s0->x, ay = s0->y, bx = s1->x, by = s1->y, cx = s2->x, cy = s2->y;
-    float d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
-    if (d != 0.0f) {
-      float w0 = ((by - cy) * (384.0f - cx) + (cx - bx) * (512.0f - cy)) / d;
-      float w1 = ((cy - ay) * (384.0f - cx) + (ax - cx) * (512.0f - cy)) / d;
-      float w2 = 1.0f - w0 - w1;
-      if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
+    {
+      float minx = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+      float maxx = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+      float miny = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy);
+      float maxy = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
+      if (384.0f >= minx && 384.0f <= maxx && 512.0f >= miny && 512.0f <= maxy) {
         g_ctr_r = s0->r * s0->invw;
         g_ctr_g = s0->g * s0->invw;
         g_ctr_b = s0->b * s0->invw;

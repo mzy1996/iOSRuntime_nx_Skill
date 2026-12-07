@@ -1635,6 +1635,19 @@ delegate bails out before creating the device.
 Next: log every import call during launch (name + return) and look for one that
 returns 0 where the game expects a real object - that is the one to implement.
 
+### Round 75: lazy binding limited to old binaries; a new splash crash appeared
+
+`apply_symbol_pointers()` now runs **only when the image has no LC_DYLD_INFO**,
+so newer images keep their normal bind-stream results (the pass must not
+overwrite them).
+
+While re-testing the iPad build (quick start + sound patch) it now faults at
+~3.4 s inside the splash with a jump to 0 whose caller is
+`CXPlayerManager::Update` (0x1aae34+0xfc) - GLive/online code calling a null
+callback.  Earlier runs of the same configuration reached the level, so this is
+either a latent bug that the recent allocation/zeroing changes exposed, or a
+timing-dependent path (GLive login) that the quick-start action now races.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
