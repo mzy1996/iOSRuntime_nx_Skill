@@ -50,7 +50,7 @@ typedef struct RVtx {
 } RVtx;
 
 float g_ctr_r, g_ctr_g, g_ctr_b; int g_ctr_tex, g_ctr_have;
-int g_ctr_count; float g_ctr_maxarea;
+int g_ctr_count; float g_ctr_maxarea; float g_ctr_a;
 
 typedef struct SVtx {
   float x, y;       /* pixel coordinates, origin top-left */
@@ -965,6 +965,7 @@ static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SV
         g_ctr_g = s0->g * s0->invw;
         g_ctr_b = s0->b * s0->invw;
         g_ctr_tex = (int)g_gl.bound_tex[g_gl.active_texture];
+        g_ctr_a = s0->a * s0->invw;
         g_ctr_have = 1;
         g_ctr_count++;
         {

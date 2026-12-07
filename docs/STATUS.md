@@ -1660,6 +1660,24 @@ build runs the whole 2001-frame budget (~290 s, 454 presents) with **no fault**.
 
 The black frames remain: brightness 113 at frame 60, 0.1 from ~frame 80 on.
 
+### Round 77: centre coverage with bbox test
+
+The centre probe now uses bounding-box containment (the barycentric version was
+unreliable) and also reports alpha:
+
+```
+centre last@60 rgba=(1 1 1 1) tex=29 count=5 maxarea=196608   (bright)
+```
+
+so several triangles cover the centre and the last one is a white, textured quad
+of a quarter-screen stripe (196608 = 768x256).  The black frames are the same
+geometry with the final quad black.
+
+Note: runs with `ZI_QUICK_START=1 ZI_PATCH_SND=1 ZI_PATCH_GLIVE=1` now survive
+the splash reliably (one run reached the 2001-frame budget with 454 presents);
+shorter runs (frame budget 400) can end after ~78 presents when the guest stops,
+so frame counts vary between runs.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

@@ -925,12 +925,12 @@ bool swgl_present(void) {
     {
       extern float g_ctr_r, g_ctr_g, g_ctr_b;
       extern int g_ctr_tex, g_ctr_have, g_ctr_count;
-      extern float g_ctr_maxarea;
+      extern float g_ctr_maxarea, g_ctr_a;
       static int cmod = -1;
       if (cmod < 0) cmod = getenv("ZI_TRACE_CENTRE") ? 1 : 0;
       if (cmod && g_ctr_have) {
-        LOGW("gl", "centre last@%u rgb=(%g %g %g) tex=%d count=%d maxarea=%g", presents, g_ctr_r,
-             g_ctr_g, g_ctr_b, g_ctr_tex, g_ctr_count, g_ctr_maxarea);
+        LOGW("gl", "centre last@%u rgba=(%g %g %g %g) tex=%d count=%d maxarea=%g", presents,
+             g_ctr_r, g_ctr_g, g_ctr_b, g_ctr_a, g_ctr_tex, g_ctr_count, g_ctr_maxarea);
         g_ctr_have = 0;
         g_ctr_count = 0;
         g_ctr_maxarea = 0;
