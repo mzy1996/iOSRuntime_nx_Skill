@@ -78,9 +78,24 @@ static uint32_t movie_play(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint3
    * cutscene code continues to the next screen. */
   g_movie_player = self;
   extern void host_post_notification(const char *name);
-  LOGI(TAG, "MPMoviePlayerController play: completing instantly (movie skipped)");
-  host_post_notification("MPMoviePlayerPlaybackDidFinishNotification");
-  host_post_notification("MPMoviePlayerContentPreloadDidFinishNotification");
+extern void host_defer_notification(const char *name);
+  /* ZI_DEFER_MOVIE=1 queues the notification for the next run-loop turn instead
+   * of delivering it from inside -play.  Deferring makes the game's observer run
+   * in a context where the port still crashes, so immediate delivery stays the
+   * default until that callback path is fixed. */
+  {
+    static int defer = -1;
+    if (defer < 0) defer = getenv("ZI_DEFER_MOVIE") ? 1 : 0;
+    LOGI(TAG, "MPMoviePlayerController play: completing (%s)",
+         defer ? "deferred" : "immediately");
+    if (defer) {
+      host_defer_notification("MPMoviePlayerPlaybackDidFinishNotification");
+      host_defer_notification("MPMoviePlayerContentPreloadDidFinishNotification");
+    } else {
+      host_post_notification("MPMoviePlayerPlaybackDidFinishNotification");
+      host_post_notification("MPMoviePlayerContentPreloadDidFinishNotification");
+    }
+  }
   return 0;
 }
 static uint32_t movie_noop(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {

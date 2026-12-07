@@ -2164,6 +2164,30 @@ The clips are H.264 Baseline level 2.1 at 480x320, 33.7 s each - software decodi
 is cheap, so the next milestone is a minimal H.264 Baseline decoder (or
 libavcodec) plus a textured-quad blit through the existing software GL.
 
+### Round 97: deferring the movie notification crashes the game's callback
+
+Added `host_defer_notification()` / `host_notifications_tick()` (the equivalent of
+the Vita port's `defer_notification`) and delivered the queued notifications from
+`host_timers_fire()`, i.e. from the run loop rather than from inside
+`-[MPMoviePlayerController play]`.
+
+Result: the game **crashes at frame 8** (host SIGSEGV) as soon as the deferred
+`MPMoviePlayerPlaybackDidFinishNotification` reaches its observer.  Delivering the
+same notification synchronously (inside `play`) has always been harmless, so the
+difference is purely *when* the callback runs: by the next run-loop turn the
+cutscene observer is live and its callback takes a path the port cannot survive
+(it is the code that would normally talk to the movie player while the clip is
+playing).
+
+Therefore the deferral is now behind `ZI_DEFER_MOVIE=1` (default: immediate, which
+keeps the build stable at ~175 frames).  Fixing the cutscene callback is a
+prerequisite for real video playback.
+
+State of the cutscene question after this round: the game *does* want the movie to
+play (see Round 96), and the callback that consumes the "finished" notification is
+exactly what the port cannot satisfy yet.  Implementing playback (or faithfully
+emulating its state transitions) is the unblocking step.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

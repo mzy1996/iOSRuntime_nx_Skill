@@ -1750,7 +1750,13 @@ gaddr host_timer_new(gaddr target, gaddr sel, gaddr user, double interval, bool 
 }
 
 /* Fire due timers; returns the number fired. Used by the run loop. */
+void host_post_notification(const char *name);
+void host_notifications_tick(void);
+
 int host_timers_fire(void) {
+  /* Deliver queued notifications from the run loop, before firing timers, so a
+   * callback can safely call back into the guest. */
+  host_notifications_tick();
   double now = host_now_seconds();
   int fired = 0;
   for (int i = 0; i < g_ntimers; i++) {
@@ -2007,6 +2013,32 @@ static uint32_t nc_add_observer(Cpu *c, uint32_t self, uint32_t sel, uint32_t ob
 }
 
 /* Deliver a notification by name. `sender` (may be 0) filters per-object observers. */
+/* Deferred notifications: the game usually registers its observer right after
+ * calling -play, so a notification delivered synchronously from inside the call
+ * is missed.  Queue it and deliver on the next frame instead (this is what the
+ * Vita port's defer_notification does). */
+#define MAX_DEFERRED_NOTIFS 8
+static char g_deferred_notifs[MAX_DEFERRED_NOTIFS][64];
+static int g_ndeferred;
+
+void host_defer_notification(const char *name) {
+  if (!name) return;
+  for (int i = 0; i < g_ndeferred; i++)
+    if (!strcmp(g_deferred_notifs[i], name)) return;
+  if (g_ndeferred >= MAX_DEFERRED_NOTIFS) return;
+  snprintf(g_deferred_notifs[g_ndeferred], sizeof(g_deferred_notifs[0]), "%s", name);
+  g_ndeferred++;
+}
+
+void host_notifications_tick(void) {
+  if (g_ndeferred == 0) return;
+  char names[MAX_DEFERRED_NOTIFS][64];
+  int n = g_ndeferred;
+  memcpy(names, g_deferred_notifs, sizeof(names));
+  g_ndeferred = 0;
+  for (int i = 0; i < n; i++) host_post_notification(names[i]);
+}
+
 void host_post_notification(const char *name) {
   int delivered = 0;
   if (!name || !g_cpu) return;
