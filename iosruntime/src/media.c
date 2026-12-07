@@ -159,31 +159,38 @@ void media_overlay_tick(void) {
   if (fseek(g_cut_file, (long)g_cut_index * frame_bytes, SEEK_SET) != 0) return;
   if (fread(g_cut_frame, 1, (size_t)frame_bytes, g_cut_file) != (size_t)frame_bytes) return;
 
-  int dw = tw;
-  int dh = dw * CUT_H / CUT_W;
-  if (dh > th) {
-    dh = th;
-    dw = dh * CUT_W / CUT_H;
+  /* The presenter rotates the portrait drawable by 270 degrees at present time,
+   * so the landscape clip has to be pre-rotated here to come out upright.  Draw
+   * it rotated 90 degrees and let it fill the height. */
+  int dw = th * CUT_H / CUT_W; /* width after rotation */
+  int dh = th;
+  if (dw > tw) {
+    dw = tw;
+    dh = tw * CUT_W / CUT_H;
   }
   int ox = (tw - dw) / 2, oy = (th - dh) / 2;
-  /* clear the rest so the previous game frame does not show through */
   for (int y = 0; y < th; y++) {
     uint32_t *row = dstbuf + (size_t)y * (size_t)tw;
     for (int x = 0; x < tw; x++) row[x] = 0xFF000000u;
   }
   for (int y = 0; y < dh; y++) {
-    int sy = y * CUT_H / dh;
-    const unsigned short *srow = g_cut_frame + (size_t)sy * CUT_W;
-    uint32_t *drow = dstbuf + (size_t)(oy + y) * (size_t)tw + (size_t)ox;
     for (int x = 0; x < dw; x++) {
-      unsigned short v = srow[x * CUT_W / dw];
+      /* rotated sampling: destination column maps to source row */
+      int sx = y * CUT_W / dh;
+      int sy = (dw - 1 - x) * CUT_H / dw;
+      if (sx < 0) sx = 0;
+      if (sx >= CUT_W) sx = CUT_W - 1;
+      if (sy < 0) sy = 0;
+      if (sy >= CUT_H) sy = CUT_H - 1;
+      unsigned short v = g_cut_frame[(size_t)sy * CUT_W + sx];
       unsigned int r = (unsigned int)((v >> 11) & 0x1F) << 3;
-      unsigned int g = (unsigned int)((v >> 5) & 0x3F) << 2;
+      unsigned int gg = (unsigned int)((v >> 5) & 0x3F) << 2;
       unsigned int b = (unsigned int)(v & 0x1F) << 3;
-      drow[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+      dstbuf[(size_t)(oy + y) * (size_t)tw + (size_t)(ox + x)] = 0xFF000000u | (r << 16) | (gg << 8) | b;
     }
   }
 }
+
 
 
 

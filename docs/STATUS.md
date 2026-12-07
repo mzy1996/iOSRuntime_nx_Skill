@@ -2549,6 +2549,18 @@ surgeon, lamps - correct content, centred with black bars.
 Status now: the port boots, shows the Chinese menu, loads the level, plays the
 cutscenes on screen, and returns to the engine afterwards without crashing.
 
+### Round 113: cutscene renders full screen and upright
+
+The presenter rotates the portrait drawable by 270 degrees, so the landscape clip
+had to be **pre-rotated** in the overlay.  `media_overlay_tick()` now samples the
+source rotated 90 degrees and fits it to the height, clearing the rest to black.
+
+`work/best.png` shows the result: the laboratory cutscene filling the frame with
+thin letterbox bars, correct orientation, correct content.
+
+That completes the cutscene pipeline: decode offline (ffmpeg) -> play from the
+media layer -> blit pre-rotated before the presenter captures the frame.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
