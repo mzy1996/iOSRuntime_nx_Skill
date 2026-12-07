@@ -670,6 +670,15 @@ GLFN(i_glDeleteFramebuffersOES) {
 }
 
 GLFN(i_glBindFramebufferOES) {
+  {
+    static int on = -1;
+    if (on < 0) on = getenv("ZI_TRACE_FBO") ? 1 : 0;
+    if (on) {
+      extern unsigned g_swgl_present_count;
+      LOGW("gl", "glBindFramebufferOES(0x%x, %u) at present %u", (unsigned)a0, (unsigned)a1,
+           g_swgl_present_count);
+    }
+  }
   (void)cpu;
   swgl_gl_bind_framebuffer((GLenum)a0, (GLuint)a1);
   return 0;

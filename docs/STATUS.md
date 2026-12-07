@@ -1965,6 +1965,35 @@ Note: runs are flaky in length (some stop after 2 presents, others reach 500+),
 which makes A/B comparisons noisy; a deterministic run length is worth fixing
 before further rendering work.
 
+### Round 89: stability patches are now default-on (and what that fixed)
+
+The "random run length" was self-inflicted: the GLive patch was only applied when
+`ZI_PATCH_GLIVE` happened to be set, and without it the run dies at ~2 s in
+`CXPlayerManager::Update`.  `ZI_PATCH_SND` and `ZI_PATCH_GLIVE` are now enabled by
+default (`zi_opt_on()` - set the variable to `0` to disable one for diagnostics),
+so a plain run is reproducible:
+
+```
+ZI_PATCH_SND: BaseSoundManager::play disabled (silent)
+ZI_PATCH_GLIVE: CXPlayerManager::Update disabled
+frame budget reached (601), 136 presents, no fault
+```
+
+With a reproducible run the triangle counter finally tells a coherent story:
+
+```
+present 56 : black=2  total=169
+present 147: black=11 total=895
+```
+
+so the 3D world is **still being drawn** after the transition (895 triangles/frame,
+up from 169) - the black image is a *cover*, not an empty scene.  Skipping
+large black triangles (`ZI_SKIP_BLACK`) still leaves the frame black with only the
+decorative slashes visible, so the cover is not one of those black-vertex quads.
+
+`ZI_TRACE_FBO` shows the game binds **only FBO 1** (59 binds, never 0, never
+another id) for the whole run, so presenting the wrong target is ruled out too.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

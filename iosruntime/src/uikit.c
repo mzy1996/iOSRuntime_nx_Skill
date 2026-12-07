@@ -1325,6 +1325,14 @@ static void ui_assign_touch_element(void) {
 }
 
 /* setenv() is POSIX; the Windows host build uses _putenv_s(). */
+/* Compatibility patches that the port needs to run at all are enabled by
+ * default; set the variable to "0" to switch one off for diagnostics. */
+static int zi_opt_on(const char *name) {
+  const char *v = getenv(name);
+  if (!v) return 1;
+  return !(v[0] == '0' && v[1] == '\0');
+}
+
 static int zi_setenv(const char *name, const char *value) {
 #ifdef _WIN32
   return _putenv_s(name, value);
@@ -1548,7 +1556,7 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     zi_setenv("ZI_START_ACTION", "102");
     LOGI(TAG, "ZI_QUICK_START: language 509 then start action 102");
   }
-  if (getenv("ZI_PATCH_SND") && g_guest_mem) {
+  if (zi_opt_on("ZI_PATCH_SND") && g_guest_mem) {
     /* The in-binary BaseSoundManager::play(...) dispatches to a sound object
      * whose vtable slot 0x24 is null in the port, so the game jumps to 0 about
      * 20 s into the level.  Return 0 (silent) instead of dispatching. */
@@ -1573,7 +1581,7 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     memcpy(g_guest_mem->arena + 0x253f0, &code, sizeof code);
     LOGI(TAG, "ZI_PATCH_IPHONE: drawView forced onto the createDevice path");
   }
-  if (getenv("ZI_PATCH_GLIVE") && g_guest_mem) {
+  if (zi_opt_on("ZI_PATCH_GLIVE") && g_guest_mem) {
     /* GLive is the online/ads subsystem; without a network it ends up calling a
      * null callback from CXPlayerManager::Update (0x1aae34) and takes the frame
      * down.  Skip its update entirely. */
