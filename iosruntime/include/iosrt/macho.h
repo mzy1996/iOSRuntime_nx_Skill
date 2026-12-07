@@ -26,6 +26,8 @@ typedef struct MachoSection {
   uint32_t size;
   uint32_t offset;
   uint32_t flags;
+  uint32_t reserved1; /**< index into the indirect symbol table */
+  uint32_t reserved2; /**< entry count */
 } MachoSection;
 
 typedef struct MachoSegment {

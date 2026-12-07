@@ -72,6 +72,7 @@ typedef struct DyldInfo {
 
 typedef struct Symtab {
   uint32_t symoff, nsyms, stroff, strsize;
+  uint32_t indirect_off, indirect_count;
   bool present;
 } Symtab;
 
@@ -198,6 +199,9 @@ static bool parse_header(struct MachoParse *p) {
       p->symtab.stroff = rd32(h + off + 16);
       p->symtab.strsize = rd32(h + off + 20);
       p->symtab.present = true;
+    } else if (cmd == LC_DYSYMTAB && sz >= 64) {
+      p->symtab.indirect_off = rd32(h + off + 56);
+      p->symtab.indirect_count = rd32(h + off + 60);
     } else if (cmd == LC_UNIXTHREAD) {
       /* ARM thread state: r0..r12, sp, lr, pc, cpsr after flavor/count. */
       if (sz >= 16 + 17 * 4) p->entry = rd32(h + off + 16 + 15 * 4);
@@ -255,6 +259,44 @@ void macho_unload(MachoImage *m) {
     if (_shift < 64 && (_b & 0x40)) _v |= -((int64_t)1 << _shift);        \
     (out) = _v;                                                          \
   } while (0)
+
+/* Fill __la_symbol_ptr / __nl_symbol_ptr slots from the indirect symbol table.
+ * Old iOS binaries pre-bind those slots to dyld_stub_binder, which the port does
+ * not have, so the stub would jump into nowhere on its first call. */
+static int apply_symbol_pointers(GuestMem *mem, MachoImage *m, const struct MachoParse *p,
+                                 const uint8_t *slice, size_t slice_size) {
+  if (!p->symtab.present || p->symtab.indirect_count == 0) return 0;
+  if ((uint64_t)p->symtab.indirect_off + (uint64_t)p->symtab.indirect_count * 4 > slice_size)
+    return 0;
+  const uint8_t *ind = slice + p->symtab.indirect_off;
+  int filled = 0;
+  for (int i = 0; i < m->nsects; i++) {
+    MachoSection *sec = &m->sects[i];
+    if (strcmp(sec->name, "__la_symbol_ptr") != 0 && strcmp(sec->name, "__nl_symbol_ptr") != 0)
+      continue;
+    uint32_t n = sec->size / 4;
+    for (uint32_t j = 0; j < n; j++) {
+      uint32_t isym = sec->reserved1 + j;
+      if (isym >= p->symtab.indirect_count) break;
+      uint32_t sym_idx = rd32(ind + isym * 4);
+      if (sym_idx & 0xC0000000u) continue; /* LOCAL / ABS */
+      if (sym_idx >= p->symtab.nsyms) continue;
+      const uint8_t *se = slice + p->symtab.symoff + sym_idx * 12;
+      uint32_t strx = rd32(se);
+      if (strx >= p->symtab.strsize) continue;
+      const char *name = (const char *)(slice + p->symtab.stroff + strx);
+      gaddr target = hle_resolve(name);
+      if (!target) {
+        LOGW("macho", "unbound symbol pointer %s", name);
+        continue;
+      }
+      gaddr slot = sec->addr + (gaddr)j * 4;
+      gmem_write(mem, slot, &target, 4);
+      filled++;
+    }
+  }
+  return filled;
+}
 
 /* Apply one dyld bind stream into guest memory. */
 static int apply_bind_stream(Cpu *cpu_unused, GuestMem *mem, const MachoImage *m,
@@ -461,6 +503,8 @@ bool macho_load(MachoImage *m, const char *path, GuestMem *mem) {
       sec->size = rd32(p.data + so + 36);
       sec->offset = rd32(p.data + so + 40);
       sec->flags = rd32(p.data + so + 52);
+      sec->reserved1 = rd32(p.data + so + 60);
+      sec->reserved2 = rd32(p.data + so + 64);
       so += 68;
     }
   }
@@ -495,6 +539,13 @@ bool macho_load(MachoImage *m, const char *path, GuestMem *mem) {
     LOGI(TAG, "%d import slots bound (%d unique symbols across %d dylibs)", n, hle_count(), p.ndylibs);
   } else {
     LOGW(TAG, "image has no LC_DYLD_INFO: import slots were not resolved");
+  }
+
+  /* Old-style (pre-bound) binaries: fill the lazy/non-lazy symbol pointers from
+   * the indirect symbol table so their stubs do not jump to dyld_stub_binder. */
+  {
+    int sp = apply_symbol_pointers(mem, m, &p, p.data, p.size);
+    if (sp) LOGI(TAG, "%d symbol pointers bound from the indirect table", sp);
   }
 
   LOGI(TAG, "image mapped %08x-%08x (%u KiB)", m->image_start, m->image_end,

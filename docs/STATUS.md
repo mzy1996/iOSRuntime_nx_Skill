@@ -1514,6 +1514,22 @@ So the runtime needs lazy-stub binding (write the HLE address into each
 run.  That is a bounded loader change; once it works the 320x480 build should be
 several times faster than the 1024x768 one.
 
+### Round 69: lazy symbol pointers bound - the iPhone build now starts
+
+Added `apply_symbol_pointers()` to the loader: it walks `__la_symbol_ptr` /
+`__nl_symbol_ptr`, reads the indirect symbol table (LC_DYSYMTAB), resolves each
+symbol through `hle_resolve()` and writes the address into the slot.  On the
+iPhone build this binds **769 symbol pointers**, and the guest now reaches its
+entry point and `main`.
+
+Progress stops in `-[EAGLView layoutSubviews]` (0x24900): the call jumps to
+address 0, i.e. a null function pointer inside that method.  The iPad build's
+layoutSubviews works, so the iPhone build takes a different path (probably a
+selector or C function pointer that our HLE does not provide).
+
+Next: disassemble 0x24900 and find the null call site (watch the PC-0 trap with
+`ZI_TRAP_PC0=1` and read the caller).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
