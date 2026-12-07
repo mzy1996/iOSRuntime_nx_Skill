@@ -124,11 +124,24 @@ void media_overlay_tick(void) {
   /* Blit into the default colour buffer (what the presenter shows), not the
    * current render target: during a cutscene the game leaves a small target
    * bound, which is why the frame used to appear as a narrow band. */
-  int tw = swgl_width();
-  int th = swgl_height();
-  const uint32_t *src = swgl_color_buffer();
-  if (!src || tw <= 0 || th <= 0) return;
-  uint32_t *dstbuf = (uint32_t *)(uintptr_t)src;
+  /* Draw into whatever is actually being presented: the game renders into its
+   * own FBO, so writing to the default buffer alone is invisible. */
+  int tw = 0, th = 0;
+  uint32_t *dstbuf = NULL;
+  {
+    SwglTarget *t = swgl_target();
+    if (t && t->color && t->w > 0 && t->h > 0) {
+      dstbuf = t->color;
+      tw = t->w;
+      th = t->h;
+    } else {
+      const uint32_t *src = swgl_color_buffer();
+      tw = swgl_width();
+      th = swgl_height();
+      dstbuf = (uint32_t *)(uintptr_t)src;
+    }
+  }
+  if (!dstbuf || tw <= 0 || th <= 0) return;
 
   if (g_cut_index >= g_cut_frames) g_cut_index = g_cut_frames - 1;
   const long frame_bytes = CUT_W * CUT_H * 2;
@@ -314,9 +327,10 @@ void media_tick(void) {
         /* Presenting from here re-enters the GL state while the guest is still
          * inside a timer callback, which crashes the run a few seconds in.  Make
          * it opt-in until the present is moved to a safe point. */
-        static int pv = -1;
-        if (pv < 0) pv = getenv("ZI_MOVIE_PRESENT") ? 1 : 0;
-        if (pv) swgl_present();
+        /* Safe now that the use-after-free is fixed; ZI_MOVIE_PRESENT=0 disables. */
+        const char *pv = getenv("ZI_MOVIE_PRESENT");
+        int on = !(pv && pv[0] == '0' && pv[1] == 0);
+        if (on) swgl_present();
       }
     }
     return;

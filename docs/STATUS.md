@@ -2498,6 +2498,24 @@ Remaining: the picture is still the black subtitle screen during/after the cutsc
 the forced `swgl_present()` path (`ZI_MOVIE_PRESENT=1`) runs without crashing now but
 the blitted frames do not show, so the presentation point still needs work.
 
+### Round 110: blit targets the bound surface; frames still not visible
+
+`media_overlay_tick()` now picks its destination from `swgl_target()` (falling back
+to `swgl_color_buffer()`, i.e. the default framebuffer), because the game renders
+into its own FBO and writing to the default buffer only is invisible.  The forced
+`swgl_present()` is enabled by default now that the use-after-free is fixed
+(`ZI_MOVIE_PRESENT=0` disables).
+
+Run result: stable, 684 frames, exit 0, but the frames sampled during the movie
+(200, 400, 700) are still the black subtitle screen with the decorative slashes.
+Bright ranges over the whole run are `21-24, 41-42, 47-105, 465-467` - i.e. only
+the intro and one flash, so the blitted clip is reaching neither surface the
+presenter shows.
+
+Next: verify at runtime which surface `swgl_present()` actually reads (log
+`swgl_target()` vs `swgl_color_buffer()` and the FBO id at that moment) - the clip
+blit needs to land in exactly that buffer.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
