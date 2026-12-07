@@ -1994,6 +1994,25 @@ decorative slashes visible, so the cover is not one of those black-vertex quads.
 `ZI_TRACE_FBO` shows the game binds **only FBO 1** (59 binds, never 0, never
 another id) for the whole run, so presenting the wrong target is ruled out too.
 
+### Round 90: the cover is textured, and its blend mode cannot darken
+
+* `ZI_FLAT_TEX=1` (every texture flattened to red) turns the "black" frame fully
+  red (mean rgb 255,25,24) - so the cover really is a **textured quad**, and the
+  darkness comes from what the texture samples, not from a solid black fill.
+* The cover draw reports `blend=1 src=0x302 dst=0x303` = `GL_SRC_COLOR` /
+  `GL_ONE_MINUS_SRC_COLOR`, i.e. a multiply-style blend.  `blend_factor()` in
+  `swgl_raster.c` maps those correctly, and with a **black** source colour
+  (`s[ch] = 0`) the result is `0*src + 1*dst = dst` - it should leave the frame
+  untouched.  So this particular sprite cannot be what makes the screen black.
+* Vertex alpha on that quad is exactly 150/255 = 0.588235, a constant, so it is a
+  fixed-strength overlay (a vignette), present in bright frames too.
+
+Net: the cover geometry/blend are innocent; the blackness must come from a
+different draw.  The next probe should sample the texture at the screen centre and
+report the sampled colour *and* which texture id produced the darkest result -
+`ZI_TRACE_GLYPH` already logs per-texture quads and can be pointed at the
+remaining candidate ids (14, 16, 17 are the dark 1024x1024 pages).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

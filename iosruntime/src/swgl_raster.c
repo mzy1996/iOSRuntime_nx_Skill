@@ -974,9 +974,11 @@ static void trace_draw_caller(const SVtx *a, const SVtx *bb, const SVtx *c) {
     g_black_draws++;
     if (g_black_draws > 8) return;
   }
-  LOGW("gl", "black fullscreen draw lr=%08x a=%g tex=%d", g_cpu ? (unsigned)g_cpu->r[14] : 0u,
-       a->a * a->invw,
-       (int)g_gl.bound_tex[g_gl.active_texture < SWGL_MAX_TEX_UNITS ? g_gl.active_texture : 0]);
+  LOGW("gl", "black fullscreen draw lr=%08x a=%g tex=%d blend=%d src=0x%x dst=0x%x dmask=%d",
+       g_cpu ? (unsigned)g_cpu->r[14] : 0u, a->a * a->invw,
+       (int)g_gl.bound_tex[g_gl.active_texture < SWGL_MAX_TEX_UNITS ? g_gl.active_texture : 0],
+       (int)g_gl.blend_enabled, (unsigned)g_gl.blend_src, (unsigned)g_gl.blend_dst,
+       (int)g_gl.depth_mask);
   /* Walk the guest stack looking for return addresses inside __text, to find
    * the game-level caller of the draw. */
   if (g_cpu && g_guest_mem) {
