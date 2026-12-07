@@ -1013,6 +1013,17 @@ static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SV
   trace_fullscreen(s0, s1, s2);
   trace_draw_caller(s0, s1, s2);
   {
+    /* ZI_SKIP_MISSING_TEX: diagnostic/workaround - do not draw triangles whose
+     * bound texture no longer exists.  Sampling those returns white, and a sprite
+     * with a black vertex colour then paints a solid black cover. */
+    static int smt = -1;
+    if (smt < 0) smt = getenv("ZI_SKIP_MISSING_TEX") ? 1 : 0;
+    if (smt && g_gl.tex_enabled[0]) {
+      uint32_t bt2 = g_gl.bound_tex[g_gl.active_texture < SWGL_MAX_TEX_UNITS ? g_gl.active_texture : 0];
+      if (bt2 != 0 && !swgl_tex_get(bt2)) return;
+    }
+  }
+  {
     /* ZI_TRACE_GLYPH=<texid>: dump the screen quad and UV rect of triangles that
      * sample one texture - used to see whether glyph quads get sane UVs. */
     static long want = -2;
@@ -1062,6 +1073,38 @@ static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SV
       float miny = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy);
       float maxy = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
       if (384.0f >= minx && 384.0f <= maxx && 512.0f >= miny && 512.0f <= maxy) {
+        /* ZI_TRACE_CENTR2: log what this triangle actually paints at the screen
+         * centre (sampled texel * vertex colour), in draw order. */
+        {
+          static int on = -1;
+          if (on < 0) on = getenv("ZI_TRACE_CENTR2") ? 1 : 0;
+          if (on) {
+            extern unsigned g_swgl_present_count;
+            static long want = -2;
+            if (want == -2) {
+              const char *e = getenv("ZI_TRACE_CENTR2");
+              want = strtol(e, NULL, 0);
+            }
+            if ((long)g_swgl_present_count >= want && g_swgl_present_count <= want + 1) {
+              float e0 = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+              float w0 = ((by - cy) * (384.0f - cx) + (cx - bx) * (512.0f - cy)) / e0;
+              float w1 = ((cy - ay) * (384.0f - cx) + (ax - cx) * (512.0f - cy)) / e0;
+              float w2 = 1.0f - w0 - w1;
+              float u = (w0 * s0->u0 + w1 * s1->u0 + w2 * s2->u0) /
+                        (w0 * s0->invw + w1 * s1->invw + w2 * s2->invw);
+              float v = (w0 * s0->v0 + w1 * s1->v0 + w2 * s2->v0) /
+                        (w0 * s0->invw + w1 * s1->invw + w2 * s2->invw);
+              uint32_t texid =
+                  g_gl.bound_tex[g_gl.active_texture < SWGL_MAX_TEX_UNITS ? g_gl.active_texture : 0];
+              SwglTexture *t = g_gl.tex_enabled[0] ? swgl_tex_get(texid) : NULL;
+              uint32_t texel = t ? swgl_sample_texture(t, 0, u, v, false) : 0xFFFFFFFFu;
+              LOGW("gl", "centr2: tex=%u found=%d %dx%d px=%d texel=%08x rgba=(%g %g %g %g)",
+                   texid, t ? 1 : 0, t ? t->level[0].w : 0, t ? t->level[0].h : 0,
+                   (t && t->level[0].pixels) ? 1 : 0, texel, s0->r * s0->invw, s0->g * s0->invw,
+                   s0->b * s0->invw, s0->a * s0->invw);
+            }
+          }
+        }
         g_ctr_r = s0->r * s0->invw;
         g_ctr_g = s0->g * s0->invw;
         g_ctr_b = s0->b * s0->invw;

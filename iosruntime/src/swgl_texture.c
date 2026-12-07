@@ -100,6 +100,15 @@ void swgl_gl_delete_textures(GLsizei n, gaddr names) {
       if (g_gl.bound_tex[u] == id) g_gl.bound_tex[u] = 0;
     }
     swgl_fbo_texture_deleted(id);
+    /* ZI_KEEP_DELETED: diagnostic - keep deleted textures alive.  The game
+     * draws full-screen sprites bound to ids it has already deleted, and the
+     * device driver keeps the object usable for a while, so dropping the pixels
+     * immediately turns those sprites into black covers. */
+    {
+      static int keep = -1;
+      if (keep < 0) keep = getenv("ZI_KEEP_DELETED") ? 1 : 0;
+      if (keep) continue;
+    }
     for (int l = 0; l < SWGL_MAX_MIP_LEVELS; l++) {
       free(t->level[l].pixels);
       t->level[l].pixels = NULL;

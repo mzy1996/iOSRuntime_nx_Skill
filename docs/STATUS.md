@@ -2013,6 +2013,33 @@ report the sampled colour *and* which texture id produced the darkest result -
 `ZI_TRACE_GLYPH` already logs per-texture quads and can be pointed at the
 remaining candidate ids (14, 16, 17 are the dark 1024x1024 pages).
 
+### Round 91: the cover draws with a texture id that no longer exists
+
+`ZI_TRACE_CENTR2=<present>` logs, for every triangle covering the screen centre,
+the sampled texel and the texture state:
+
+```
+centr2: tex=90 found=0 0x0 px=0 texel=ffffffff rgba=(0 0 0 1)
+```
+
+So the black cover is a full-screen quad with vertex colour **black, alpha 1**,
+bound to **texture id 90 which is not in the texture table at all** - the game
+deleted it and keeps drawing with it.  `swgl_sample_texture()` returns white for
+a missing texture (correct GL behaviour), and white * black = black, so the quad
+paints solid black.
+
+Two follow-up experiments, both negative:
+
+* `ZI_KEEP_DELETED=1` (deletion keeps the pixels) - still black, which means the
+  id is not merely emptied, it is gone from the table;
+* `ZI_SKIP_MISSING_TEX=1` (do not draw triangles whose texture is missing) -
+  still black with only the decorative slashes, so the 3D world is genuinely
+  absent from the centre at that point even though ~895 triangles/frame are
+  submitted.  Those triangles are therefore degenerate or off-screen.
+
+That points the next investigation at the **model-view matrix / vertex transform**
+after the transition (the projection matrix was already shown to be unchanged).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
