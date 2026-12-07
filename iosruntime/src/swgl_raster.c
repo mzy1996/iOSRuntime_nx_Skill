@@ -49,6 +49,7 @@ typedef struct RVtx {
   float fog;
 } RVtx;
 
+uint64_t g_frame_tex_mask_lo, g_frame_tex_mask_hi;
 float g_ctr_r, g_ctr_g, g_ctr_b; int g_ctr_tex, g_ctr_have;
 int g_ctr_count; float g_ctr_maxarea; float g_ctr_a;
 
@@ -1694,6 +1695,12 @@ void swgl_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   DrawCtx d;
   build_draw_ctx(&d);
   g_gl.stats.draws++;
+  {
+    extern uint64_t g_frame_tex_mask_lo, g_frame_tex_mask_hi;
+    uint32_t t = g_gl.bound_tex[g_gl.active_texture < SWGL_MAX_TEX_UNITS ? g_gl.active_texture : 0];
+    if (t < 64) g_frame_tex_mask_lo |= 1ull << t;
+    else if (t < 128) g_frame_tex_mask_hi |= 1ull << (t - 64);
+  }
   draw_primitives(&d, &in, mode, count, NULL, 0, first, maxv);
 }
 

@@ -1785,6 +1785,24 @@ creation path).  The null-deref disappears, but the run then faults executing
 "Thumb" code at 0x342608 with `lr=1feef717` (a stack address), i.e. something in
 the creation path jumps to a garbage pointer.  That is the next thing to chase.
 
+### Round 81: what the bright frames actually show
+
+Frame 76 of a level run (`work/tr_76.png`) is the **level intro composite**: the
+3D street scene (buildings, a truck, fence) under a heavy grunge/nightmare
+overlay - black distressed edges, white splatter, blood in the top-right corner,
+and yellow text lines (the intro subtitles).  That overlay is the full-screen
+textured quad the probes kept finding.
+
+From present 79 on, the same layer turns into a **black cover** (vertex colour
+0,0,0, alpha 1) and never lifts.  So the port is showing the intro's overlay
+layer but the game never advances it to the "fade out reveal gameplay" state -
+most likely a script/timeline driving that overlay's alpha that the port does
+not run (no threads are created at all, so any deferred update path is suspect).
+
+Also added: `ZI_TRACE_BLACK` (first all-black present with draw stats) and
+`ZI_TRACE_TEXSET` (per-frame texture set changes) - both useful for the next
+round, with the caveat that the texture-set log is noisy.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

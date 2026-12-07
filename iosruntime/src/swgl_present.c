@@ -953,6 +953,43 @@ bool swgl_present(void) {
              (int)g_gl.tex_enabled[1]);
       }
     }
+    /* ZI_TRACE_TEXSET: track the distinct set of textures used per frame; a
+     * change in the set around the transition points at the new layer. */
+    {
+      extern uint64_t g_frame_tex_mask_lo, g_frame_tex_mask_hi;
+      static int tmod = -1;
+      static uint64_t plo, phi;
+      if (tmod < 0) tmod = getenv("ZI_TRACE_TEXSET") ? 1 : 0;
+      if (tmod && (g_frame_tex_mask_lo != plo || g_frame_tex_mask_hi != phi)) {
+        LOGW("gl", "texset@presents %u: lo=%016llx hi=%016llx", presents,
+             (unsigned long long)g_frame_tex_mask_lo, (unsigned long long)g_frame_tex_mask_hi);
+        plo = g_frame_tex_mask_lo;
+        phi = g_frame_tex_mask_hi;
+      }
+      g_frame_tex_mask_lo = g_frame_tex_mask_hi = 0;
+    }
+    /* ZI_TRACE_BLACK: report when the presented image stops having any bright
+     * pixels, together with the draw statistics of that frame. */
+    {
+      static int bmod = -1;
+      static int was_bright = 1;
+      if (bmod < 0) bmod = getenv("ZI_TRACE_BLACK") ? 1 : 0;
+      if (bmod) {
+        int bright = 0;
+        for (int i = 0; i < w * h; i += 7) {
+          uint32_t v = pixels[i];
+          if ((v & 0xFF) > 40 || ((v >> 8) & 0xFF) > 40 || ((v >> 16) & 0xFF) > 40) bright++;
+        }
+        if (was_bright && bright == 0) {
+          was_bright = 0;
+          LOGW("gl", "first all-black present #%u draws=%llu tris=%llu", presents,
+               (unsigned long long)g_gl.stats.draws, (unsigned long long)g_gl.stats.triangles);
+        } else if (!was_bright && bright > 200) {
+          was_bright = 1;
+          LOGW("gl", "image bright again at present #%u", presents);
+        }
+      }
+    }
     static int pmod = -1;
     if (pmod < 0) pmod = getenv("ZI_TRACE_GL") ? 1 : 0;
     if (pmod && (presents <= 5 || presents % 60 == 0)) {
