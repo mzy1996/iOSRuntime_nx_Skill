@@ -142,6 +142,17 @@ void media_overlay_tick(void) {
     }
   }
   if (!dstbuf || tw <= 0 || th <= 0) return;
+  {
+    static int on = -1;
+    static unsigned n;
+    if (on < 0) on = getenv("ZI_TRACE_BLIT") ? 1 : 0;
+    if (on && (n++ % 20) == 0) {
+      SwglTarget *t = swgl_target();
+      LOGI(TAG, "blit #%u dst=%p %dx%d target=%p %dx%d default=%p fbo=%u", n, (void *)dstbuf, tw,
+           th, t ? (void *)t->color : NULL, t ? t->w : 0, t ? t->h : 0,
+           (void *)(uintptr_t)swgl_color_buffer(), (unsigned)g_gl.cur_fbo);
+    }
+  }
 
   if (g_cut_index >= g_cut_frames) g_cut_index = g_cut_frames - 1;
   const long frame_bytes = CUT_W * CUT_H * 2;

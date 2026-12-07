@@ -2516,6 +2516,25 @@ Next: verify at runtime which surface `swgl_present()` actually reads (log
 `swgl_target()` vs `swgl_color_buffer()` and the FBO id at that moment) - the clip
 blit needs to land in exactly that buffer.
 
+### Round 111: the blit IS landing in the presented buffer
+
+`ZI_TRACE_BLIT=1` prints the destination each time the overlay runs:
+
+```
+blit #1  dst=0x...0010 768x1024 target=0x...0010 768x1024 default=0x...0010 fbo=1
+blit #21 dst=0x...0010 768x1024 target=0x...0010 768x1024 default=0x...fce0010 fbo=1
+```
+
+`dst` == `target` == the colour attachment the presenter reads when `cur_fbo != 0`,
+at the correct 768x1024 size, and `swgl_present()` does read `g_gl.target.color` in
+that case.  So the write target is right - the frames are simply not on screen,
+which means either the presenter copies the pixels before the overlay runs, or the
+guest redraws over them in the same present.
+
+Next experiment: move the `media_overlay_tick()` call to the very start of
+`swgl_present()` (before `pixels` is captured) and, if that is still black, place it
+after the rotation copy instead.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
