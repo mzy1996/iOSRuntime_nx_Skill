@@ -1595,6 +1595,25 @@ Next: check which delegate the iPhone nib selects and whether
 `applicationDidFinishLaunching:` actually ran the engine setup for it (trace the
 selectors it sends), or delay our `layoutSubviews` until the device exists.
 
+### Round 73: the iPhone delegate runs but the engine is still absent
+
+The launch trace now prints the delegate class and whether it implements the
+callback:
+
+```
+sending applicationDidFinishLaunching: to delegate (ZombieInfectionAppDelegate, responds=1)
+```
+
+So the delegate exists and the method is invoked - yet `Application+0x28` (the
+Irrlicht device/scene manager) is still null when `layoutSubviews` runs a moment
+later.  The iPhone build's delegate therefore either fails silently during the
+engine setup, or defers it (the iPad build sets it up synchronously).
+
+The ObjC message trace during launch shows only the EAGLView plumbing
+(setStatusBarHidden, setAnimationInterval, startAnimation, setAnimationTimer,
+destroyFramebuffer, createFramebuffer, layer, drawView) - no engine-creation
+selectors, which supports the "setup happens elsewhere/fails silently" theory.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

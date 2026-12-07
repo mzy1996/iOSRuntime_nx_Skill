@@ -1629,7 +1629,9 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
 
   if (g_delegate) {
     gaddr sel = objc_selector("applicationDidFinishLaunching:");
-    LOGI(TAG, "sending applicationDidFinishLaunching: to delegate");
+    LOGI(TAG, "sending applicationDidFinishLaunching: to delegate (%s, responds=%d)",
+         objc_class_name(*(uint32_t *)g2h(g_guest_mem, g_delegate)),
+         (int)objc_responds(g_delegate, objc_selector("applicationDidFinishLaunching:")));
     uint32_t args[1] = {g_app};
     objc_call(c, g_delegate, sel, 1, args);
     /* UIKit lays out the GL view once the window becomes visible: the guest's
