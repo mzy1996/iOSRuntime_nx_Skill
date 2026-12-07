@@ -2384,6 +2384,42 @@ disappears, the timer-context I/O is the culprit.
 Debugger note: in-process handlers cannot catch this under msys (see Round 104),
 so the stack still needs `cdb`/WinDbg run manually.
 
+### Round 106: what actually precedes the crash
+
+Breadcrumbs (`ZI_TRACE_MOVIE=1`) show the playback path itself is healthy:
+
+```
+[ 1072 ms] overlay_tick #1 idx=0 w=768 h=1024
+[ 1210 ms] media_tick #1 playing=1 idx=0
+[ 3067 ms] media_tick #21 playing=1 idx=36      <- 15 fps as intended
+```
+
+and two kill-switch tests rule out the rendering side:
+
+* `ZI_NO_CUT_BLIT=1` (skip the overlay blit) - **still crashes**
+* `ZI_MOVIE_PRESENT=0` (no forced present) - **still crashes**
+
+So the fault is triggered by **merely not delivering `PlaybackDidFinish` immediately**.
+Tracing the ObjC traffic (`ZI_TRACE_OBJC=1`) right before death shows a file-write
+sequence, not movie calls:
+
+```
+-[NSFileManager fileExistsAtPath:]
+-[NSDate date] / -[NSDateFormatter stringFromDate:]
+-[NSString writeToFile:atomically:encoding:error:]
+-[NSString stringByReplacingOccurrencesOfString:withString:]
+-[NSString release]
+```
+
+The guest-class fallback in the dispatcher used to route that last selector into the
+host implementation for objects we do not own; that has been made safe (it returns
+the receiver when the class is unknown), but the crash persists, so the fault is
+further along that save-path/teardown sequence.
+
+Next: instrument the save path (`writeToFile:`, `NSDateFormatter`,
+`stringByReplacingOccurrencesOfString:withString:` on guest strings) - the crash
+happens while the game persists state after the cutscene starts.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

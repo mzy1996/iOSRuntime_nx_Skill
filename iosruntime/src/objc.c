@@ -536,8 +536,14 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
      * UIViewController stand-in, so selectors we only register there are never
      * found.  Answer the harmless movie-presentation/dismissal ones here. */
     if (!strcmp(selname, "stringByReplacingOccurrencesOfString:withString:")) {
-      extern uint32_t fnd_string_replacing(Cpu *, uint32_t, uint32_t, uint32_t, uint32_t);
-      return fnd_string_replacing(cpu, recv, sel, a2, a3);
+      /* Only safe for objects we actually own: a guest string's layout is not
+       * ours, and dereferencing it as a HostString is what crashed the run. */
+      const char *cn = objc_class_name(*(const uint32_t *)g2h(g_guest_mem, recv));
+      if (cn && cn[0] && cn[0] != '?') {
+        extern uint32_t fnd_string_replacing(Cpu *, uint32_t, uint32_t, uint32_t, uint32_t);
+        return fnd_string_replacing(cpu, recv, sel, a2, a3);
+      }
+      return recv; /* approximate: no replacement */
     }
     if (!strcmp(selname, "dismissMoviePlayerViewControllerAnimated") ||
         !strcmp(selname, "presentMoviePlayerViewControllerAnimated:") ||

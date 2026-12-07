@@ -108,7 +108,19 @@ static void cut_close(void) {
 /* Blit frame `g_cut_index` into the current software-GL target, scaled to fit
  * the width and centred vertically (the game's cutscene view is full screen). */
 void media_overlay_tick(void) {
+  {
+    static int on = -1;
+    static unsigned n;
+    if (on < 0) on = getenv("ZI_TRACE_MOVIE") ? 1 : 0;
+    if (on && (n++ % 20) == 0)
+      LOGI(TAG, "overlay_tick #%u idx=%d w=%d h=%d", n, g_cut_index, swgl_width(), swgl_height());
+  }
   if (!g_cut_file || g_cut_index < 0) return;
+  {
+    static int nob = -1;
+    if (nob < 0) nob = getenv("ZI_NO_CUT_BLIT") ? 1 : 0;
+    if (nob) return;
+  }
   /* Blit into the default colour buffer (what the presenter shows), not the
    * current render target: during a cutscene the game leaves a small target
    * bound, which is why the frame used to appear as a narrow band. */
@@ -269,6 +281,15 @@ static int g_cut_active;
 
 void media_tick(void) {
   extern void host_post_notification(const char *name);
+  {
+    /* breadcrumb: the run dies without any handler firing, so log the tick path
+     * to see how far it gets. */
+    static int on = -1;
+    static unsigned n;
+    if (on < 0) on = getenv("ZI_TRACE_MOVIE") ? 1 : 0;
+    if (on && (n++ % 20) == 0)
+      LOGI(TAG, "media_tick #%u playing=%d idx=%d", n, g_movie_playing, g_cut_index);
+  }
   if (!g_movie_playing || g_movie_finished_sent) return;
   double dur = g_movie_duration > 0.0 ? g_movie_duration : 0.5;
   if (g_cut_file && g_cut_frames > 0) {
