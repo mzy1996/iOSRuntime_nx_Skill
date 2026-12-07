@@ -1828,6 +1828,30 @@ Practical consequences for the port: the overlay is *not* a rendering bug, it is
 sprite whose state the game does not advance - consistent with the earlier finding
 that `ScriptManager`'s fade statics stay at their idle sentinel.
 
+### Round 83: the overlay's call chain, and a negative cinematic test
+
+Watching the paint entry points gives the chain:
+
+```
+CSpriteInstance::Render (0x16b084)  -> CSSprite::PaintAFrame (0x1587d0)
+     -> CSSprite::PaintModule (0x158074) -> CCommonGLDriver::drawVertexPrimitiveList
+```
+
+so the black cover is a **sprite instance** rendered by the scene, not a
+post-process.  `ZI_PATCH_CINEMA=1` (forcing `ScriptManager::isInCinematic` to
+return false) does **not** lift it - the last frame is still black with only the
+subtitle text visible - so the cinematic flag is not the gate.
+
+Important correction to Round 82: the per-frame counter only counted modules
+covering >=90% of the viewport (2 per frame).  The sprite is actually painted as
+a series of **strips** (e.g. 768x256 each), so the real number of 59%-black
+passes per frame is higher - which explains brightness reaching ~0 rather than
+the ~17% two passes would leave.
+
+Next: count *all* black CSSprite modules per frame (drop the bbox filter, key on
+the texture/colour instead) to get the true pass count, then find the sprite
+instance that owns them.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

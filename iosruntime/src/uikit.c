@@ -1556,6 +1556,13 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     memcpy(g_guest_mem->arena + 0x28f734, code, sizeof code);
     LOGI(TAG, "ZI_PATCH_SND: BaseSoundManager::play disabled (silent)");
   }
+  if (getenv("ZI_PATCH_CINEMA") && g_guest_mem) {
+    /* Diagnostic: force ScriptManager::isInCinematic() to false.  If the black
+     * overlay is the cinematic darkening layer, this should lift it. */
+    uint32_t code[2] = {0xE3A00000u, 0xE12FFF1Eu};
+    memcpy(g_guest_mem->arena + 0x811e4, code, sizeof code);
+    LOGI(TAG, "ZI_PATCH_CINEMA: ScriptManager::isInCinematic forced false");
+  }
   if (getenv("ZI_PATCH_IPHONE") && g_guest_mem) {
     /* iPhone build only.  -[EAGLView drawView:] tests a "already started" flag
      * and, when it reads 0, takes the branch that dereferences
