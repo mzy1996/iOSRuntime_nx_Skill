@@ -1678,6 +1678,25 @@ the splash reliably (one run reached the 2001-frame budget with 454 presents);
 shorter runs (frame budget 400) can end after ~78 presents when the guest stops,
 so frame counts vary between runs.
 
+### Round 78: GL state is identical in bright and black frames
+
+`ZI_TRACE_STATE=<present>` dumps scissor, depth mask, alpha test, colour mask,
+blend and texture units at a given present:
+
+```
+state@50  scissor=0 [0,0 768x1024] depth_mask=0 alpha_test=0 color_mask=1111 blend=1 tex=00
+state@120 scissor=0 [0,0 768x1024] depth_mask=0 alpha_test=0 color_mask=1111 blend=1 tex=00
+```
+
+Identical - so the black frames are not caused by a stuck enable/disable, a
+zero colour mask, an empty scissor box or a lost texture unit.  Brightness in the
+same runs drops from 113 to 1.6, so the difference is in *what* is drawn.
+
+Given that the last triangle covering the centre is a black full-screen-stage
+quad in black frames and white in bright ones, and depth writes are off, the
+next thing to inspect is the draw order (a late background quad winning because
+depth testing is disabled for it).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

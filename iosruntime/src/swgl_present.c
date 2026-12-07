@@ -936,6 +936,23 @@ bool swgl_present(void) {
         g_ctr_maxarea = 0;
       }
     }
+    /* ZI_TRACE_STATE=<present>: dump the state that can black out a frame. */
+    {
+      static long want = -2;
+      if (want == -2) {
+        const char *e = getenv("ZI_TRACE_STATE");
+        want = e ? strtol(e, NULL, 0) : -1;
+      }
+      if (want >= 0 && (long)presents == want) {
+        LOGW("gl", "state@%u scissor=%d [%d,%d %d x %d] depth_mask=%d alpha_test=%d (ref=%g) "
+             "color_mask=%d%d%d%d blend=%d tex=%d%d", presents, (int)g_gl.scissor_test,
+             g_gl.scissor[0], g_gl.scissor[1], g_gl.scissor[2], g_gl.scissor[3],
+             (int)g_gl.depth_mask, (int)g_gl.alpha_test, g_gl.alpha_ref,
+             (int)g_gl.color_mask[0], (int)g_gl.color_mask[1], (int)g_gl.color_mask[2],
+             (int)g_gl.color_mask[3], (int)g_gl.blend_enabled, (int)g_gl.tex_enabled[0],
+             (int)g_gl.tex_enabled[1]);
+      }
+    }
     static int pmod = -1;
     if (pmod < 0) pmod = getenv("ZI_TRACE_GL") ? 1 : 0;
     if (pmod && (presents <= 5 || presents % 60 == 0)) {
