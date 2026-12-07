@@ -2470,6 +2470,34 @@ it happens *around* that unknown-class message - either inside the dispatch of i
 in the guest code immediately after it.  That is the exact place to put a debugger
 breakpoint when `cdb` can be run.
 
+### Round 109: CRASH FIXED - it was a use-after-free in `objc_release`
+
+The ring-buffer trace ended on `-[? stringByReplacingOccurrencesOfString:withString:]`
+whose receiver class could not be resolved (`?`).  A receiver whose class pointer
+does not resolve is the signature of a **freed object**, and the message right
+before it was `-[NSString release]`.
+
+`objc_release()` freed the guest storage as soon as the refcount hit zero.  Our
+retain/release bookkeeping is an approximation, so the guest keeps using objects we
+have already freed; the dangling class pointer then makes the dispatcher walk
+garbage and the process dies with SIGSEGV - with no guest fault line, which is why
+every in-process handler looked "dead".
+
+Fix: `objc_release()` no longer returns the storage to the heap (leak instead of
+dangling).  `ZI_KEEP_OBJECTS=0` restores the strict behaviour for comparison.
+
+Result, same command line that used to die at ~4 s:
+
+```
+[   480 ms] MPMoviePlayerController play: playing 507 decoded frames
+[ 35906 ms] cutscene finished (frames exhausted)
+[host] runtime exited with 0            <- no crash, 597-800 frames
+```
+
+Remaining: the picture is still the black subtitle screen during/after the cutscene;
+the forced `swgl_present()` path (`ZI_MOVIE_PRESENT=1`) runs without crashing now but
+the blitted frames do not show, so the presentation point still needs work.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

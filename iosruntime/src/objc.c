@@ -337,6 +337,20 @@ void objc_release(gaddr obj) {
   }
   e->refcount = 0;
   e->alive = false;
+  /* ZI_KEEP_OBJECTS: leave the storage allocated.  Ports routinely over-release
+   * (our retain/release bookkeeping is an approximation), and a freed object that
+   * the guest still uses shows up as a bogus class pointer and a crash in the
+   * dispatcher.  Leaking is the safer failure mode. */
+  {
+    /* Default: keep the storage.  Ports routinely over-release (our
+     * retain/release bookkeeping is an approximation), and a freed object the
+     * guest still uses shows up as a bogus class pointer and a hard crash in the
+     * dispatcher.  Set ZI_KEEP_OBJECTS=0 to restore strict freeing. */
+    {
+      const char *v = getenv("ZI_KEEP_OBJECTS");
+      if (!v || !(v[0] == '0' && v[1] == 0)) return;
+    }
+  }
   gmem_free(g_guest_mem, obj);
 }
 
@@ -569,6 +583,16 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
        * ours, and dereferencing it as a HostString is what crashed the run. */
       static int noop = -1;
       if (noop < 0) noop = getenv("ZI_SAFE_STRING") ? 1 : 0;
+      {
+        /* Step-by-step trace: tells us whether the fault is inside this call or
+         * in the guest code right after it returns. */
+        static int st = -1;
+        if (st < 0) st = getenv("ZI_TRACE_STRREPL") ? 1 : 0;
+        if (st) {
+          LOGW("objc", "strrepl enter recv=%08x target=%08x repl=%08x", recv, a2, a3);
+          fflush(NULL);
+        }
+      }
       /* The receiver may be a guest pointer we cannot read; dereferencing it was
        * what took the process down.  Validate before touching it. */
       if (!g_guest_mem || !gmem_valid(g_guest_mem, recv, 4)) return recv;
@@ -577,6 +601,7 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
         extern uint32_t fnd_string_replacing(Cpu *, uint32_t, uint32_t, uint32_t, uint32_t);
         return fnd_string_replacing(cpu, recv, sel, a2, a3);
       }
+      LOGW("objc", "strrepl guest-object passthrough recv=%08x", recv);
       return recv; /* approximate: no replacement */
     }
     if (!strcmp(selname, "dismissMoviePlayerViewControllerAnimated") ||
