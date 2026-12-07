@@ -1878,6 +1878,27 @@ So the port is further along than the screenshots suggest: the level loads, the
 intro plays, and the game is in its narration cinematic.  The visible blocker is
 font/atlas decoding, not 3D rendering.
 
+### Round 85: PVRTC constants are correct; the font lives in gll_font.pak
+
+Checked the texture path before blaming it for the streaky glyphs:
+
+* the GL constants in `swgl_internal.h` agree with iOS
+  (0x8C00 RGB/4bpp, 0x8C01 RGB/2bpp, 0x8C02 RGBA/4bpp, 0x8C03 RGBA/2bpp), and the
+  upload sizes the game passes match exactly (e.g. 0x8C02 at 1024x1024 = 524288
+  bytes, 0x8C03 at 1024x1024 = 262144), so the decode path is fed correctly;
+* every upload is `CompressedTexImage2D` - there is **no** uncompressed
+  `glTexImage2D`/`glTexSubImage2D`, so the font atlas is PVRTC like the rest.
+
+The font is stored in `gll_font.pak` (321 600 bytes) in the app bundle; it begins
+with a small table of 32-bit values rather than a header magic, i.e. it is a
+metrics/glyph table, and the atlas itself is one of the PVRTC textures.
+
+Conclusion: the streaky glyphs are not explained by the PVRTC decoder or by the
+format constants.  The next step is to decode the font atlas texture to a PNG and
+look at it: if the atlas itself contains vertical strokes, the game is fine and
+the text really is a stylised font; if it contains readable glyphs, the UV math in
+`CSSprite::PaintFModule` is where to look.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
