@@ -2139,6 +2139,31 @@ After this a full run reports **no "unrecognized selector" lines at all**
 still black from ~frame 79 on, so the missing selectors were noise rather than the
 cause of the black frame.
 
+### Round 96: 3815 frames of evidence - the game stalls on the cutscene it cannot play
+
+Ultra-long run (20000-frame budget, took 433 s):
+
+* **3815 presented frames**, of which only **66 are bright**: frames 0-77 (level
+  intro with the grunge overlay) and 607-609 (a full-white flash with black bars -
+  a scene cut).
+* From frame 610 to 3814 - **3200 consecutive black frames, ~50 minutes of wall
+  clock** - the picture never comes back.
+* Asset loading **finished at 22 s** (163 big reads, then nothing), so the black
+  state is *not* "still loading".
+* The loop keeps running: 3816 NSTimers, 27 009 ObjC messages, 3950 live objects
+  at exit.  No fault, no unresolved selectors.
+
+Interpretation: after the intro the game enters the **cutscene** and waits for
+the video to actually play.  We stub `MPMoviePlayerController` to "finish
+instantly", but the game evidently keeps its cutscene view (black) and never
+advances - which matches the Vita port, whose `movie_play` really decodes and
+displays the clip before posting the finish notification.
+
+Conclusion: **video playback is not cosmetic, it is on the critical path.**
+The clips are H.264 Baseline level 2.1 at 480x320, 33.7 s each - software decoding
+is cheap, so the next milestone is a minimal H.264 Baseline decoder (or
+libavcodec) plus a textured-quad blit through the existing software GL.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
