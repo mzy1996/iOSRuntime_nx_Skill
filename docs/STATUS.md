@@ -1492,6 +1492,28 @@ the probe is therefore suspect, and the earlier "one full-screen quad" conclusio
 should be re-checked with a directly rasterised read-back (sample the colour
 buffer centre in `swgl_present`, which is unambiguous).
 
+### Round 68: the iPhone (320x480) build loads but dies on a lazy stub
+
+The iPhone/iPod IPA (`Zombie Infection.ipa`, app `ZombieInfection.app`, binary
+9.9 MB, ARMv7, `UIDeviceFamily=1`, version 1.0.0) was unpacked to
+`work/iphone`.  Running it with the existing runtime (plus the new
+`ZI_WIDTH/ZI_HEIGHT/ZI_ROTATE` overrides, 320x480) starts the guest and then
+faults after 73 instructions:
+
+```
+invalid read at 2fe01000 (pc 2fe01000) lr=0x24594
+```
+
+`_main` calls a lazy symbol stub at 0x3ef614 (`ldr ip,[pc] / ldr pc,[ip]`) whose
+`__la_symbol_ptr` slot contains **0x2fe01000** - the pre-bound address of
+`dyld_stub_binder` from the device.  Our import binding does not overwrite that
+slot for this binary, so the stub jumps into nowhere.
+
+So the runtime needs lazy-stub binding (write the HLE address into each
+`__la_symbol_ptr` slot, or bind `dyld_stub_binder`) before the iPhone build can
+run.  That is a bounded loader change; once it works the 320x480 build should be
+several times faster than the 1024x768 one.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
