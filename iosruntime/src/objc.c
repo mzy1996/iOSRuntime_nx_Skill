@@ -514,6 +514,33 @@ static bool lookup_dispatch(gaddr cls, const char *sel, Resolved *out) {
 /* objc_msgSend                                                               */
 /* ------------------------------------------------------------------------- */
 
+/* ZI_TRACE_OBJC_RING: keep the last N dispatched messages in a ring and refresh
+ * a file every RING_FLUSH messages, so the file always holds what the game was
+ * doing shortly before it died (the first-N trace is useless for that). */
+#define RING_N 64
+#define RING_FLUSH 4
+static char g_ring_cls[RING_N][48];
+static char g_ring_sel[RING_N][64];
+static unsigned g_ring_pos, g_ring_count;
+static int g_ring_mode = -1;
+
+static void ring_add(const char *cls, const char *sel) {
+  unsigned i = g_ring_pos % RING_N;
+  snprintf(g_ring_cls[i], sizeof(g_ring_cls[i]), "%s", cls ? cls : "?");
+  snprintf(g_ring_sel[i], sizeof(g_ring_sel[i]), "%s", sel ? sel : "?");
+  g_ring_pos++;
+  if (g_ring_count < RING_N) g_ring_count++;
+  if ((g_ring_pos % RING_FLUSH) != 0) return;
+  FILE *f = fopen("work/objc_tail.txt", "w");
+  if (!f) return;
+  unsigned start = g_ring_pos > g_ring_count ? g_ring_pos - g_ring_count : 0;
+  for (unsigned k = 0; k < g_ring_count; k++) {
+    unsigned idx = (start + k) % RING_N;
+    fprintf(f, "-> -[%s %s]\n", g_ring_cls[idx], g_ring_sel[idx]);
+  }
+  fclose(f);
+}
+
 uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32_t a3) {
   (void)a2;
   (void)a3;
@@ -527,6 +554,8 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
       LOGD("objc", "-> -[%s %s]", objc_class_name(rd32(recv)), selname);
   }
   gaddr cls = rd32(recv);
+  if (g_ring_mode < 0) g_ring_mode = getenv("ZI_TRACE_OBJC_RING") ? 1 : 0;
+  if (g_ring_mode) ring_add(objc_class_name(cls), selname);
   Resolved r;
   if (!lookup_dispatch(cls, selname, &r)) {
     /* Guest UIView subclasses (the iPhone build's EAGLView) may not implement
@@ -540,6 +569,9 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
        * ours, and dereferencing it as a HostString is what crashed the run. */
       static int noop = -1;
       if (noop < 0) noop = getenv("ZI_SAFE_STRING") ? 1 : 0;
+      /* The receiver may be a guest pointer we cannot read; dereferencing it was
+       * what took the process down.  Validate before touching it. */
+      if (!g_guest_mem || !gmem_valid(g_guest_mem, recv, 4)) return recv;
       const char *cn = objc_class_name(*(const uint32_t *)g2h(g_guest_mem, recv));
       if (!noop && cn && cn[0] && cn[0] != '?') {
         extern uint32_t fnd_string_replacing(Cpu *, uint32_t, uint32_t, uint32_t, uint32_t);

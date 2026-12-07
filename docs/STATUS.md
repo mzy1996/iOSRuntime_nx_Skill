@@ -2444,6 +2444,32 @@ Proper next step is a **ring buffer of the last N ObjC messages** (flushed to di
 not a first-N trace - that will show the real tail of the sequence without a
 debugger.
 
+### Round 108: true tail of the ObjC traffic (ring buffer)
+
+Added `ZI_TRACE_OBJC_RING=1`: a 64-entry ring of the last dispatched messages,
+rewritten to `work/objc_tail.txt` every 4 messages.  With it the real end of the
+sequence is visible:
+
+```
+-[NSString writeToFile:atomically:encoding:error:]
+-[NSString alloc]
+-[NSString initWithFormat:]
+-[NSString stringWithUTF8String:]
+-[NSString stringByReplacingOccurrencesOfString:withString:]
+-[NSString release]
+-[?  stringByReplacingOccurrencesOfString:withString:]   <- unknown receiver class
+```
+
+Two follow-ups were tried against that tail, neither stops the crash:
+
+* validating the receiver with `gmem_valid()` before dereferencing it;
+* `ZI_SAFE_STRING=1`, which returns the receiver for every caller.
+
+Since no `guest call ... faulted` line is ever printed, the fault is host-side, and
+it happens *around* that unknown-class message - either inside the dispatch of it or
+in the guest code immediately after it.  That is the exact place to put a debugger
+breakpoint when `cdb` can be run.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
