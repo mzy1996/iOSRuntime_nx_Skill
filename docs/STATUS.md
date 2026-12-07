@@ -2420,6 +2420,30 @@ Next: instrument the save path (`writeToFile:`, `NSDateFormatter`,
 `stringByReplacingOccurrencesOfString:withString:` on guest strings) - the crash
 happens while the game persists state after the cutscene starts.
 
+### Round 107: correction - the ObjC trace tail is not the crash point
+
+`ZI_TRACE_OBJC` only logs the **first 400 messages** (`g_msgs < 400`), so the
+"last lines" seen in Round 106 are simply message #400, not what the game was doing
+when it died.  That clue is void, and neutralising
+`stringByReplacingOccurrencesOfString:withString:` everywhere
+(`ZI_SAFE_STRING=1`) does not stop the crash either.
+
+Established so far, with kill-switch tests:
+
+| variable | effect on the crash |
+|---|---|
+| `ZI_NO_CUT_BLIT=1` | still crashes |
+| `ZI_MOVIE_PRESENT=0` | still crashes |
+| `ZI_SAFE_STRING=1` | still crashes |
+| `ZI_MOVIE_VIDEO=0` (finish notification delivered immediately) | **no crash** |
+
+So the trigger is precisely "the game is told the movie is still playing": the code
+it runs while waiting is what faults.
+
+Proper next step is a **ring buffer of the last N ObjC messages** (flushed to disk),
+not a first-N trace - that will show the real tail of the sequence without a
+debugger.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

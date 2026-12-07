@@ -538,8 +538,10 @@ uint32_t objc_msgSend(Cpu *cpu, uint32_t recv, uint32_t sel, uint32_t a2, uint32
     if (!strcmp(selname, "stringByReplacingOccurrencesOfString:withString:")) {
       /* Only safe for objects we actually own: a guest string's layout is not
        * ours, and dereferencing it as a HostString is what crashed the run. */
+      static int noop = -1;
+      if (noop < 0) noop = getenv("ZI_SAFE_STRING") ? 1 : 0;
       const char *cn = objc_class_name(*(const uint32_t *)g2h(g_guest_mem, recv));
-      if (cn && cn[0] && cn[0] != '?') {
+      if (!noop && cn && cn[0] && cn[0] != '?') {
         extern uint32_t fnd_string_replacing(Cpu *, uint32_t, uint32_t, uint32_t, uint32_t);
         return fnd_string_replacing(cpu, recv, sel, a2, a3);
       }
