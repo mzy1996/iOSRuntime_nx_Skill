@@ -1614,6 +1614,27 @@ The ObjC message trace during launch shows only the EAGLView plumbing
 destroyFramebuffer, createFramebuffer, layer, drawView) - no engine-creation
 selectors, which supports the "setup happens elsewhere/fails silently" theory.
 
+### Round 74: the iPhone build never calls createDevice
+
+Watching `irr::createDevice` (0x27d474) during the iPhone run gives **0 hits**,
+so the engine is never created - which is exactly why `Application+0x28` is null
+in `layoutSubviews`.
+
+Two facts from the loader log for this binary:
+
+```
+W [macho] image has no LC_DYLD_INFO: import slots were not resolved
+I [hle] imports: 877 registered (408 unimplemented), 30 called, 591 calls
+```
+
+The iPhone build predates LC_DYLD_INFO and uses classic lazy binding (handled by
+the new `apply_symbol_pointers`), but 408 of its imports are unimplemented, and
+one of the 30 that *are* called during launch is presumably the reason the
+delegate bails out before creating the device.
+
+Next: log every import call during launch (name + return) and look for one that
+returns 0 where the game expects a real object - that is the one to implement.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
