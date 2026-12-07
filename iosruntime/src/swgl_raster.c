@@ -51,6 +51,7 @@ typedef struct RVtx {
 
 uint64_t g_frame_tex_mask_lo, g_frame_tex_mask_hi;
 unsigned g_black_draws;
+unsigned g_black_tris, g_total_tris, g_black_frame;
 float g_ctr_r, g_ctr_g, g_ctr_b; int g_ctr_tex, g_ctr_have;
 int g_ctr_count; float g_ctr_maxarea; float g_ctr_a;
 
@@ -921,6 +922,28 @@ static inline void frag_shade(const DrawCtx *d, int x, int y, const Frag *f,
 /* ZI_TRACE_DRAW: when a viewport-covering triangle is rasterised, log the guest
  * return address of the GL draw call that produced it - that identifies the
  * game function drawing the overlay. */
+/* ZI_TRACE_BLACKVTX: count every triangle whose vertex colour is black, per
+ * presented frame - the black overlay is drawn as strips, so a bbox filter
+ * misses most of it. */
+void g_count_black_tri(float r, float g, float b) {
+  static int on = -1;
+  if (on < 0) on = getenv("ZI_TRACE_BLACKVTX") ? 1 : 0;
+  if (!on) return;
+  extern unsigned g_swgl_present_count;
+  extern unsigned g_black_tris, g_total_tris;
+  extern unsigned g_black_frame;
+  if (g_black_frame != g_swgl_present_count) {
+    if (g_black_frame)
+      LOGW("gl", "present %u: black=%u total=%u", g_black_frame, g_black_tris, g_total_tris);
+    g_black_frame = g_swgl_present_count;
+    g_black_tris = 0;
+    g_total_tris = 0;
+  }
+  g_total_tris++;
+  if (r > 0.02f || g > 0.02f || b > 0.02f) return;
+  g_black_tris++;
+}
+
 static void trace_draw_caller(const SVtx *a, const SVtx *bb, const SVtx *c) {
   static int on = -1;
   if (on < 0) on = getenv("ZI_TRACE_DRAW") ? 1 : 0;
@@ -935,6 +958,7 @@ static void trace_draw_caller(const SVtx *a, const SVtx *bb, const SVtx *c) {
   float r = a->r * a->invw, g = a->g * a->invw, b = a->b * a->invw;
   /* Only the black covering quad matters here. */
   if (r > 0.05f || g > 0.05f || b > 0.05f) return;
+  (void)0;
   /* Count how many times per frame this black overlay is painted: repeated
    * 59%-black coverage is what drives the picture to zero. */
   {
@@ -986,6 +1010,7 @@ static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SV
                             int level0, bool lin0, int level1, bool lin1) {
   trace_fullscreen(s0, s1, s2);
   trace_draw_caller(s0, s1, s2);
+  g_count_black_tri(s0->r * s0->invw, s0->g * s0->invw, s0->b * s0->invw);
   {
     /* ZI_SKIP_BLACK: diagnostic/workaround - drop large black triangles, which
      * in this game are the full-screen effect layer that blacks out the level. */

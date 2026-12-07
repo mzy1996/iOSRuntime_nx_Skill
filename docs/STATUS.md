@@ -1852,6 +1852,32 @@ Next: count *all* black CSSprite modules per frame (drop the bbox filter, key on
 the texture/colour instead) to get the true pass count, then find the sprite
 instance that owns them.
 
+### Round 84: the black screen is the cinematic narration, and all text is broken
+
+Two conclusions this round:
+
+1. **The black frames are a scripted cinematic step, not a rendering failure.**
+   With `ZI_SKIP_BLACK=1` (all large black triangles dropped) the frames are
+   *still* black apart from text, which means the 3D world is not being drawn at
+   all there - the game has moved from "street + grunge overlay + subtitles" to
+   "black + subtitles", i.e. narration.  The per-frame triangle counter confirms
+   it is tiny (153 triangles/frame at the transition) and contains only 2 black
+   quads, so the earlier "overlay stacking" theory is wrong.
+
+2. **Every glyph renders as a diagonal slash** - visible both in the yellow
+   intro subtitles and in the black narration screen.  That is the same bug that
+   makes the Chinese buttons look blank.
+
+   `CSSprite::PaintFModule` (0x1584d0) reads a **7-byte glyph record**
+   (`idx*7`) with fields x = signed16 from bytes 0-1, y from bytes 2-3, and a
+   page/dimension byte at +6 whose top two bits are folded into the UV.  If the
+   port mis-reads that layout the quad degenerates into a streak, which is
+   exactly what we see.
+
+So the port is further along than the screenshots suggest: the level loads, the
+intro plays, and the game is in its narration cinematic.  The visible blocker is
+font/atlas decoding, not 3D rendering.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
