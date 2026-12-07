@@ -290,7 +290,12 @@ void media_tick(void) {
       /* The game stops calling -presentRenderbuffer: while the movie plays (the
        * OS draws it on a real device), so the port presents the clip itself. */
       {
-        swgl_present();
+        /* Presenting from here re-enters the GL state while the guest is still
+         * inside a timer callback, which crashes the run a few seconds in.  Make
+         * it opt-in until the present is moved to a safe point. */
+        static int pv = -1;
+        if (pv < 0) pv = getenv("ZI_MOVIE_PRESENT") ? 1 : 0;
+        if (pv) swgl_present();
       }
     }
     return;

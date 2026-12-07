@@ -2356,6 +2356,34 @@ with `ZI_DATA`, `ZI_QUICK_START=1`, `ZI_MOVIE_VIDEO=1`, `ZI_CUTSCENE_DIR` set.
 and the binary carries DWARF so `addr2line -e build_host_dev\zombie.exe -f -C` maps
 any address back to a source line.
 
+### Round 105: the crash follows the cutscene playback, not the forced present
+
+Isolated the two suspects:
+
+* the forced `swgl_present()` is now opt-in (`ZI_MOVIE_PRESENT=1`) - **the crash
+  persists without it**, so re-entrant presenting is not the cause;
+* with `ZI_MOVIE_VIDEO=1` the run dies at ~19.8 s, i.e. **during** the 33.8 s clip
+  (it never even reaches "cutscene finished"); without clip playback the same
+  configuration runs 170+ frames happily.
+
+So the fault is inside the playback path itself.  The remaining candidates, in the
+order worth checking next:
+
+1. `media_tick()` fires from `host_timers_fire` many times per second and does
+   `fseek`/`fread` on a shared `FILE*` plus a full-screen `memset`-style clear of
+   the default colour buffer each time - a prime suspect for a stack/heap problem
+   under the guest's recursion depth;
+2. the overlay writes `swgl_color_buffer()` while the guest may be mid-frame in a
+   draw call (the timer can fire inside guest code), i.e. re-entrancy again but on
+   the colour buffer rather than on `swgl_present`.
+
+Cheap experiment for the next session: make `media_tick()` only advance an index
+(no I/O, no blit), and do the blit exclusively from `swgl_present`.  If the crash
+disappears, the timer-context I/O is the culprit.
+
+Debugger note: in-process handlers cannot catch this under msys (see Round 104),
+so the stack still needs `cdb`/WinDbg run manually.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
