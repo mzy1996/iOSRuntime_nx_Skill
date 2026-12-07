@@ -1568,6 +1568,33 @@ port registers its own class/instance for the singleton while this build expects
 the guest's layout.  Next: log which vtable/slot is used at that call and
 compare the guest Application class layout between the two builds.
 
+### Round 72: the null call is inside layoutSubviews, before the engine exists
+
+Re-checking the symbol boundaries: 0x24900 is `-[EAGLView layoutSubviews]` and
+it spans well past 0x25400, so lr=0x2540c is *inside layoutSubviews* (the
+symbol lookup printed `drawView:` only because it is the nearest preceding
+symbol).
+
+At that point the code does:
+
+```
+bl  CSingletonManager::GetInstance
+ldr r2,[r2,#0x28]   ; Application + 0x28 -> the Irrlicht device/scene manager
+ldr r3,[r2]         ; vtable
+ldr r3,[r3,#0x34]
+blx r3
+```
+
+and `Application+0x28` is **null** in the iPhone build, i.e. the engine device
+has not been created yet when our runtime sends `layoutSubviews`.  In the iPad
+build the same members exist by then, so its `applicationDidFinishLaunching:`
+must have created them; the iPhone build's launch path (different nib/delegate)
+apparently does not.
+
+Next: check which delegate the iPhone nib selects and whether
+`applicationDidFinishLaunching:` actually ran the engine setup for it (trace the
+selectors it sends), or delay our `layoutSubviews` until the device exists.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
