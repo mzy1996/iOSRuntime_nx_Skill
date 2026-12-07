@@ -2286,6 +2286,22 @@ Fix direction: blit into the *default* colour buffer (`swgl_color_buffer()` /
 the frame where the guest has finished drawing (or mark the whole surface opaque
 first).
 
+### Round 102: overlay now targets the default colour buffer - picture is clean
+
+`media_overlay_tick()` was rewritten to blit into `swgl_color_buffer()` sized by
+`swgl_width()/swgl_height()` (the surface the presenter shows) instead of the
+bound render target, and it clears the rest to black first so nothing from the
+previous game frame shows through.
+
+`work/c6_13.png` is the result: the **title screen renders full screen and
+correctly** (no more bands or mixed frames), which also confirms the presenter
+path is healthy once the overlay stops fighting it.
+
+Remaining: the run still ends with a host SIGSEGV (exit 0xB00) fairly early, and
+the cutscene frames themselves have not yet been captured on screen (the frames we
+can dump are from before the clip starts).  Next: confirm the clip is visible
+during playback and then chase that crash.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

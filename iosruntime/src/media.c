@@ -108,31 +108,43 @@ static void cut_close(void) {
 /* Blit frame `g_cut_index` into the current software-GL target, scaled to fit
  * the width and centred vertically (the game's cutscene view is full screen). */
 void media_overlay_tick(void) {
-  SwglTarget *t = swgl_target();
   if (!g_cut_file || g_cut_index < 0) return;
-  if (!t || !t->color || t->w <= 0 || t->h <= 0) return;
+  /* Blit into the default colour buffer (what the presenter shows), not the
+   * current render target: during a cutscene the game leaves a small target
+   * bound, which is why the frame used to appear as a narrow band. */
+  int tw = swgl_width();
+  int th = swgl_height();
+  const uint32_t *src = swgl_color_buffer();
+  if (!src || tw <= 0 || th <= 0) return;
+  uint32_t *dstbuf = (uint32_t *)(uintptr_t)src;
+
   if (g_cut_index >= g_cut_frames) g_cut_index = g_cut_frames - 1;
   const long frame_bytes = CUT_W * CUT_H * 2;
   if (fseek(g_cut_file, (long)g_cut_index * frame_bytes, SEEK_SET) != 0) return;
   if (fread(g_cut_frame, 1, (size_t)frame_bytes, g_cut_file) != (size_t)frame_bytes) return;
 
-  int dw = t->w;
+  int dw = tw;
   int dh = dw * CUT_H / CUT_W;
-  if (dh > t->h) {
-    dh = t->h;
+  if (dh > th) {
+    dh = th;
     dw = dh * CUT_W / CUT_H;
   }
-  int ox = (t->w - dw) / 2, oy = (t->h - dh) / 2;
+  int ox = (tw - dw) / 2, oy = (th - dh) / 2;
+  /* clear the rest so the previous game frame does not show through */
+  for (int y = 0; y < th; y++) {
+    uint32_t *row = dstbuf + (size_t)y * (size_t)tw;
+    for (int x = 0; x < tw; x++) row[x] = 0xFF000000u;
+  }
   for (int y = 0; y < dh; y++) {
     int sy = y * CUT_H / dh;
-    const unsigned short *row = g_cut_frame + (size_t)sy * CUT_W;
-    uint32_t *dst = t->color + (size_t)(oy + y) * (size_t)t->w + (size_t)ox;
+    const unsigned short *srow = g_cut_frame + (size_t)sy * CUT_W;
+    uint32_t *drow = dstbuf + (size_t)(oy + y) * (size_t)tw + (size_t)ox;
     for (int x = 0; x < dw; x++) {
-      unsigned short v = row[x * CUT_W / dw];
+      unsigned short v = srow[x * CUT_W / dw];
       unsigned int r = (unsigned int)((v >> 11) & 0x1F) << 3;
       unsigned int g = (unsigned int)((v >> 5) & 0x3F) << 2;
       unsigned int b = (unsigned int)(v & 0x1F) << 3;
-      dst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+      drow[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
     }
   }
 }
