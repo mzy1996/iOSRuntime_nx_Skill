@@ -2091,6 +2091,38 @@ progress - previously the flow simply stalled on the black view.
 So the immediate next task is to find that host crash (likely an unchecked
 guest pointer in a path that is only reachable now).
 
+### Round 94: the new host crash was caused by +iPodMusicPlayer returning an object
+
+Bisected the SIGSEGV that appeared after the media work (exit 0xB00, no guest
+fault, ~3.9 s in):
+
+| uikit | media | result |
+|---|---|---|
+| new | old | runs (172 frames) |
+| old | new | **crash after 7 frames** |
+| new (only the `iPodMusicPlayer` accessor, returning a real object) | old | **crash after 7 frames** |
+
+So the crash came from handing the guest a real `MPMusicPlayerController`
+object for `+iPodMusicPlayer`; the iPad build never uses it and takes a bad path
+when it exists.  The accessor now returns nil unless `ZI_IPOD_MUSIC=1` (the
+iPhone build wants the object), which restores the iPad run (204 frames, no
+fault) while keeping the code for the iPhone line.
+
+Also kept: the harmless instance-level additions (`playbackState`, `volume`,
+`shuffleMode`, `repeatMode`, notification toggles, movie-player
+`setUseApplicationAudioSession:` / `duration` / `currentPlaybackTime`), which only
+silence "unrecognized selector" noise.
+
+Still open: `-[CutSceneViewController dismissMoviePlayerViewControllerAnimated]`
+stays unresolved - `CutSceneViewController` is a **guest** class whose superclass
+chain never reaches our host `UIViewController` stand-in, so registering the
+method there does not help.  A guest-class fallback in the ObjC dispatch is the
+place to fix it.
+
+Measured cutscene parameters (for the video work): H.264 **Baseline** profile,
+level 2.1, **480x320**, 33.7 s per clip, AAC audio - trivial for software
+decoding, so NVDEC is not warranted.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
