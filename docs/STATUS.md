@@ -2210,6 +2210,30 @@ depends on the movie being shown.
 Default behaviour is unchanged and stable (171 frames, no fault).  The clock code
 stays behind the flag as the foundation for real playback.
 
+### Round 99: cutscenes decoded offline (ffmpeg is available)
+
+Rather than writing an H.264 decoder, the two cutscenes are now **pre-decoded on
+the PC** by `tools/extract_cutscenes.ps1` (ffmpeg `scale=240:160 -r 15
+-pix_fmt rgb565le`):
+
+| clip | frames | size |
+|---|---|---|
+| cinematic_02_lab | 507 | 37.1 MB |
+| cinematic_03_fin | 752 | 55.1 MB |
+
+A sample frame (`work/cut_300.png`) shows the lab/operating-room scene decoding
+correctly, so the pipeline works and the content is real.
+
+Runtime status: `media_tick()` is now wired into the run loop, and the playback
+clock (`ZI_MOVIE_CLOCK`) plus deferred notifications are in place, but the clock
+alone still crashes the game at ~0.6 s - the cutscene callback genuinely wants the
+picture on screen, not just a plausible player state.
+
+Next step is therefore playback of the extracted frames: on `-play`, memory-map
+the clip, upload frame N as a texture (or blit it straight into the software
+framebuffer) scaled to the cutscene view, advance N with the clock, and post the
+finish notification after the last frame.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

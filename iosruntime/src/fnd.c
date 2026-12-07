@@ -1757,6 +1757,11 @@ int host_timers_fire(void) {
   /* Deliver queued notifications from the run loop, before firing timers, so a
    * callback can safely call back into the guest. */
   host_notifications_tick();
+  {
+    /* Advance the simulated cutscene clock (posts the finish notification). */
+    extern void media_tick(void);
+    media_tick();
+  }
   double now = host_now_seconds();
   int fired = 0;
   for (int i = 0; i < g_ntimers; i++) {
