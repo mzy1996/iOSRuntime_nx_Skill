@@ -358,7 +358,9 @@ void hle_invoke(Cpu *cpu, gaddr thunk) {
     if (limit == -2) {
       const char *e = getenv("ZI_TRACE_IMPORTS");
       limit = e ? atoi(e) : -1;
-      if (e && limit == 0) limit = 400;
+      /* `ZI_TRACE_IMPORTS=1` enables the trace with a sensible default cap;
+       * larger values select the cap directly. */
+      if (e && limit <= 1) limit = 400;
     }
     if (limit > 0 && shown < limit) {
       shown++;

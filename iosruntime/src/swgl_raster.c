@@ -1528,6 +1528,13 @@ static void build_draw_ctx(DrawCtx *d) {
   d->alpha_ref = g_gl.alpha_ref;
 
   d->depth_test = SWGL_CAP_ON(SWGL_CAP_DEPTH_TEST);
+  /* ZI_NO_DEPTH: diagnostic - disable depth testing entirely (a scene that
+   * disappears because of depth would reappear). */
+  {
+    static int nodepth = -1;
+    if (nodepth < 0) nodepth = getenv("ZI_NO_DEPTH") ? 1 : 0;
+    if (nodepth) d->depth_test = false;
+  }
   d->depth_func = g_gl.depth_func;
   d->depth_write = g_gl.depth_mask;
   d->depth_near = g_gl.depth_range[0];

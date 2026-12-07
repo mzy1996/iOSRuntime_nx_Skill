@@ -1697,6 +1697,82 @@ quad in black frames and white in bright ones, and depth writes are off, the
 next thing to inspect is the draw order (a late background quad winning because
 depth testing is disabled for it).
 
+### iPhone: engine now initialises and draws - remaining fault inside drawView
+
+**Diagnostic added.** `ZI_TRACE_IMPORTS=<max>` (in `iosruntime/src/hle.c`,
+`hle_invoke`) logs every HLE import call in order, with its arguments, the value
+it returned and the guest return address:
+
+```
+IMPCALL #706 _CFBundleGetMainBundle(...) = 01004150 lr=000284b4
+IMPCALL #707 _CFBundleGetVersionNumber(...) = 00010000 lr=000284b8
+```
+
+**Root cause found and fixed.** During `applicationDidFinishLaunching:` the
+iPhone build sends
+
+```
+-[MPMusicPlayerController iPodMusicPlayer]        <-- unrecognised, returned nil
+```
+
+which the port only implemented as `applicationMusicPlayer`.  Added to
+`iosruntime/src/media.c`:
+
+* `+iPodMusicPlayer` -> a shared `MPMusicPlayerController` instance;
+* `-playbackState`, `-volume`, `-shuffleMode`, `-repeatMode` -> 0;
+* `-setVolume:`, `-setShuffleMode:`, `-setRepeatMode`,
+  `-begin/endGeneratingPlaybackNotifications` -> no-op.
+
+**Result.** With that one import implemented the iPhone build goes from
+"crashes in `-[EAGLView layoutSubviews]` a few ms after launch" to:
+
+* OpenGL ES initialisation and real draw traffic
+  (`glGetIntegerv`, `glVertexPointer`, `glColorPointer`, `glDrawElements`);
+* resource loading (reads of 18 KB / 330 KB pack chunks);
+* UI construction (`UILabel`, `OrientationViewController`) and the
+  `-[EAGLView drawView:]` timer at 60 Hz;
+* the launch sequence now matches the iPad build's (cutscene hand-off:
+  `MPMoviePlayerController`, `CutSceneViewController`).
+
+**Remaining blockers (evidence).**
+
+1. The game never sends `-[EAGLContext presentRenderbuffer:]`, so no frame is
+   presented (the run-loop counter reaches its budget but `plat_present` is
+   never called; `frames/` stays empty).  The trace shows `EAGLContext`
+   alloc/init/setCurrent and `renderbufferStorage:fromDrawable:` only.
+2. A null call still occurs inside the draw path:
+   `guest call 00029998 faulted (pc=0 lr=00028b38)`, where 0x29998 is
+   `-[EAGLView drawView:]` (from the class dump).  The caller address
+   0x28b38 falls in a region that does not disassemble cleanly as ARM or Thumb,
+   so the next step is to dump the object/vtable used just before the call
+   (watch `ZI_TRAP_PC0=1` plus a vtable dump) rather than guessing from the
+   disassembly.
+
+**Repro command.**
+
+```
+$env:ZI_DATA="work\hostdata_iphone"; $env:ZI_APP_DIR="work\iphone\Payload\ZombieInfection.app";
+$env:ZI_EXE="work\iphone\Payload\ZombieInfection.app\ZombieInfection";
+$env:ZI_WIDTH="320"; $env:ZI_HEIGHT="480"; $env:ZI_ROTATE="270";
+$env:ZI_FRAMES="60"; $env:ZI_INSNS="40000000";   # always bound the run
+& .\build_host_dev\zombie.exe
+```
+
+Note: without `ZI_INSNS` the interpreter runs until the frame budget, which can
+take minutes - always bound it while bringing this build up.
+
+### Round 79: depth is not the cause; iPhone gains the iPodMusicPlayer fix
+
+* `ZI_NO_DEPTH=1` disables depth testing for every draw: the black frames stay
+  black (last frame brightness 0.0), so the world is not being depth-rejected.
+* The iPhone work landed (see the `### iPhone:` section): the missing
+  `+[MPMusicPlayerController iPodMusicPlayer]` selector was returning nil and
+  stalling the delegate; with it implemented the engine initialises, resources
+  load and the game schedules `drawView:` at 60 Hz.  Two blockers remain there:
+  no `presentRenderbuffer:` is ever sent, and a null call inside `drawView:`.
+* `ZI_SKIP_LAYOUT=1` (skip our own `layoutSubviews` call) avoids that null call,
+  confirming it is an ordering issue rather than a missing class.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
