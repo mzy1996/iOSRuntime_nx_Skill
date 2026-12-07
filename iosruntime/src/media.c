@@ -272,8 +272,15 @@ void media_tick(void) {
       host_post_notification("MPMoviePlayerPlaybackDidFinishNotification");
       return;
     }
-    g_cut_index = idx;
-    g_cut_active = 1;
+    if (idx != g_cut_index) {
+      g_cut_index = idx;
+      g_cut_active = 1;
+      /* The game stops calling -presentRenderbuffer: while the movie plays (the
+       * OS draws it on a real device), so the port presents the clip itself. */
+      {
+        swgl_present();
+      }
+    }
     return;
   }
   if (host_now_seconds() - g_movie_started < dur) return;

@@ -2266,6 +2266,26 @@ Two follow-ups:
    while a clip is active - otherwise the user sees nothing even though the blit
    happens.
 
+### Round 101: the cutscene is now visible (sizing still wrong)
+
+`media_tick()` forces a `swgl_present()` whenever the clip advances, because the
+guest stops calling `-presentRenderbuffer:` while a movie plays.
+
+The clip does appear now (`work/c5_13.png`): the frame is visible, but it is drawn
+into a **narrow vertical band** in the middle of the screen instead of filling it,
+and the game's own title art is still visible either side.  So two things remain:
+
+* `media_overlay_tick()` uses `swgl_target()` dimensions, which at that moment are
+  not the 768x1024 present surface - the band suggests it scaled against a much
+  smaller target;
+* the forced present happens while the guest is still on the previous frame, so
+  the composite mixes the old game image with the new clip.
+
+Fix direction: blit into the *default* colour buffer (`swgl_color_buffer()` /
+`swgl_width()` / `swgl_height()`), and force the present only from the point in
+the frame where the guest has finished drawing (or mark the whole surface opaque
+first).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
