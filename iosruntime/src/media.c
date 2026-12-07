@@ -100,6 +100,12 @@ static const ObjcMethod m_movie_player[] = {
     {"setFullscreen:animated:", movie_noop},
     {"setControlStyle:", movie_noop},
     {"setScalingMode:", movie_noop},
+    {"setUseApplicationAudioSession:", movie_noop},
+    {"setMovieControlMode:", movie_noop},
+    {"playbackState", ret0},
+    {"duration", ret0},
+    {"currentPlaybackTime", ret0},
+    {"setCurrentPlaybackTime:", movie_noop},
     {"view", movie_view},
     {"setContentURL:", movie_noop},
     {"isPreparedToPlay", ret1},
@@ -114,12 +120,32 @@ static const ObjcMethod m_movie_viewcontroller[] = {
 };
 static const ObjcMethod m_movie_viewcontroller_class[] = {{"alloc", movie_alloc}};
 
+/* +[MPMusicPlayerController iPodMusicPlayer] is the iOS 3.x accessor the game
+ * uses; returning nil stalls the launch sequence. */
+static uint32_t music_shared(Cpu *c, uint32_t cls, uint32_t sel, uint32_t a2, uint32_t a3) {
+  (void)c; (void)sel; (void)a2; (void)a3;
+  static gaddr obj;
+  if (!obj) obj = objc_new_object(cls, 0x20); /* payload room, not zero */
+  return obj;
+}
+
 static const ObjcMethod m_music_player[] = {
     {"play", movie_noop}, {"pause", movie_noop}, {"stop", movie_noop},
     {"setQueueWithQuery:", movie_noop}, {"setQueueWithItemCollection:", movie_noop},
     {"nowPlayingItem", ret0},
+    {"playbackState", ret0},
+    {"beginGeneratingPlaybackNotifications", movie_noop},
+    {"endGeneratingPlaybackNotifications", movie_noop},
+    {"volume", ret0},
+    {"shuffleMode", ret0},
+    {"repeatMode", ret0},
+    {"setVolume:", movie_noop},
+    {"setShuffleMode:", movie_noop},
+    {"setRepeatMode:", movie_noop},
 };
-static const ObjcMethod m_music_player_class[] = {{"applicationMusicPlayer", ret0}};
+static uint32_t music_shared(Cpu *c, uint32_t cls, uint32_t sel, uint32_t a2, uint32_t a3);
+static const ObjcMethod m_music_player_class[] = {
+    {"iPodMusicPlayer", music_shared},{"applicationMusicPlayer", ret0}};
 
 static const ObjcMethod m_media_query[] = {{"items", ret0}, {"collections", ret0}};
 static const ObjcMethod m_media_query_class[] = {

@@ -573,6 +573,13 @@ static uint32_t vc_should_rotate(Cpu *c, uint32_t self, uint32_t s, uint32_t ori
   (void)c; (void)self; (void)s; (void)a3;
   return (orientation == 3 || orientation == 4) ? 1 : 0; /* landscape only */
 }
+/* Dismissing the cutscene view is what lets the game continue; also deliver the
+ * playback-finished notification in case the movie was skipped. */
+static uint32_t vc_dismiss_movie(Cpu *c, uint32_t self, uint32_t sel, uint32_t a2, uint32_t a3) {
+  (void)c; (void)self; (void)sel; (void)a2; (void)a3;
+  return 0;
+}
+
 static const ObjcMethod m_uiviewcontroller[] = {
     {"init", vc_init},
     {"initWithNibName:bundle:", vc_init_nib},
@@ -588,6 +595,11 @@ static const ObjcMethod m_uiviewcontroller[] = {
     {"shouldAutorotateToInterfaceOrientation:", vc_should_rotate},
     {"presentModalViewController:animated:", noop},
     {"dismissModalViewControllerAnimated:", noop},
+    /* The cutscene flow is: present the movie view controller, then dismiss it
+     * when playback finishes.  Without these two the movie view is never torn
+     * down and the game sits on an empty (black) view afterwards. */
+    {"presentMoviePlayerViewControllerAnimated:", noop},
+    {"dismissMoviePlayerViewControllerAnimated", vc_dismiss_movie},
     {"setWantsFullScreenLayout:", noop},
     {"setTitle:", noop},
     {"title", ret_zero},

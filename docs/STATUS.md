@@ -2064,6 +2064,33 @@ submitted with a normal triangle profile.  Everything else (fade, FBO, camera,
 clear, viewport, copy, depth, GL state, blend factors, missing-texture skip,
 degenerate geometry) has been ruled out with data recorded in this file.
 
+### Round 93: cutscene view-controller selectors implemented (Vita-informed)
+
+Reviewing the Vita port showed it plays the game's `.m4v` cutscenes and then
+defers `MPMoviePlayerPlaybackDidFinishNotification`; the missing piece on our
+side was the **view-controller** half of that flow.  Implemented in the UIKit HLE:
+
+* `-presentMoviePlayerViewControllerAnimated:` (no-op),
+* `-dismissMoviePlayerViewControllerAnimated` (no-op),
+
+and on the media side:
+
+* `+[MPMusicPlayerController iPodMusicPlayer]` (returns a shared object - the
+  earlier fix had been lost in a sync),
+* `-playbackState`, `-volume`, `-shuffleMode`, `-repeatMode`,
+  `-begin/endGeneratingPlaybackNotifications`, the matching setters,
+* movie-player `-setUseApplicationAudioSession:`, `-setMovieControlMode:`,
+  `-playbackState`, `-duration`, `-currentPlaybackTime`,
+  `-setCurrentPlaybackTime:`.
+
+Result: the run has **no unresolved selectors left**, and the game now proceeds
+past the cutscene to ~3.9 s where it hits a **host-side SIGSEGV** (exit 0xB00,
+no guest fault line) after `NSTimer ... drawView:` is scheduled.  That is new
+progress - previously the flow simply stalled on the black view.
+
+So the immediate next task is to find that host crash (likely an unchecked
+guest pointer in a path that is only reachable now).
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
