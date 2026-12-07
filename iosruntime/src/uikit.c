@@ -1556,6 +1556,16 @@ static uint32_t uiapplication_main(Cpu *c, uint32_t argc, uint32_t argv, uint32_
     memcpy(g_guest_mem->arena + 0x28f734, code, sizeof code);
     LOGI(TAG, "ZI_PATCH_SND: BaseSoundManager::play disabled (silent)");
   }
+  if (getenv("ZI_PATCH_IPHONE") && g_guest_mem) {
+    /* iPhone build only.  -[EAGLView drawView:] tests a "already started" flag
+     * and, when it reads 0, takes the branch that dereferences
+     * Application+0x28 (the Irrlicht device) - which does not exist yet, so it
+     * faults at address 0 *before* reaching irr::createDevice at 0x255b0.
+     * Force the branch to the creation path (0x25550). */
+    uint32_t code = 0xEA000056u; /* b 0x25550 */
+    memcpy(g_guest_mem->arena + 0x253f0, &code, sizeof code);
+    LOGI(TAG, "ZI_PATCH_IPHONE: drawView forced onto the createDevice path");
+  }
   if (getenv("ZI_PATCH_GLIVE") && g_guest_mem) {
     /* GLive is the online/ads subsystem; without a network it ends up calling a
      * null callback from CXPlayerManager::Update (0x1aae34) and takes the frame

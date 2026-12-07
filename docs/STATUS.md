@@ -1773,6 +1773,18 @@ take minutes - always bound it while bringing this build up.
 * `ZI_SKIP_LAYOUT=1` (skip our own `layoutSubviews` call) avoids that null call,
   confirming it is an ordering issue rather than a missing class.
 
+### Round 80: iPhone drawView - the device-creation branch
+
+`irr::createDevice` sits at 0x255b0 *inside* `-[EAGLView drawView:]`
+(0x2535c-0x25748), reached only when a static flag read at 0x253e8 is non-zero;
+when it reads zero the code takes the "device already exists" path and
+dereferences `Application+0x28` (null) at 0x25408 - hence the jump to 0.
+
+`ZI_PATCH_IPHONE=1` patches 0x253f0 to an unconditional branch to 0x25550 (the
+creation path).  The null-deref disappears, but the run then faults executing
+"Thumb" code at 0x342608 with `lr=1feef717` (a stack address), i.e. something in
+the creation path jumps to a garbage pointer.  That is the next thing to chase.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
