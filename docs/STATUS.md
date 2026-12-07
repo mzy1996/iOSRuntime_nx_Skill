@@ -1922,6 +1922,49 @@ misreading.
 The CJK font is therefore available; the earlier blank Chinese buttons must come
 from the menu simply not drawing that text (state/timing), not from the atlas.
 
+### Round 87: the long run stays black - it is a stuck state, not a cutscene
+
+A 4000-frame run was sampled: brightness is ~113 up to frame ~78 and then **0.0
+from frame 240 through 515** (the run was stopped there).  With no text and no 3D
+world, this is not a narration screen - the game is stuck on a black frame.
+
+Two observations that matter for whoever picks this up:
+
+* the physics imports are called tens of thousands of times and are **unimplemented**,
+  each returning 0: `b2Island::Add(b2Body)` (20597 calls), `Hash(unsigned,unsigned)`
+  (34805), `DistanceGeneric<...>` (12255), `b2MulT(b2XForm,b2Vec2)` (12642),
+  `b2PolyAndCircleContact::GetManifolds` (43) and a few destructors;
+* a naive `Hash` that returns a constant is still self-consistent for a hash map,
+  but `b2Island::Add` returning garbage silently corrupts the contact solver.
+
+So the plausible cause of "the game stops drawing and never comes back" is the
+physics step failing (the scene graph / culling ends up with no visible nodes),
+not the renderer.
+
+### Round 88: three more Box2D imports implemented
+
+Added to `cxx.c`:
+
+* `b2MulT(const b2XForm&, const b2Vec2&)` - transpose(R) * (v - position), sret
+  convention matching the existing `b2Mul`;
+* `Hash(unsigned, unsigned)` - a proper 32-bit mix instead of the constant 0 the
+  auto-stub returned (34 805 calls were all collapsing into one bucket);
+* `b2PolyAndCircleContact::~` and `b2CircleContact::~` - no-ops.
+
+After the change the exit summary no longer lists `Hash`, `b2MulT` or those
+destructors.  Still unimplemented and heavily called:
+`DistanceGeneric<...>` (9215), `b2Island::Add(b2Body*)` (15461),
+`b2Island::Add(b2Contact*)` (426), `b2Body::GetLinearVelocityFromLocalPoint`
+(852), `b2PolyAndCircleContact::GetManifolds` (59).
+
+The black frame is unchanged by these fixes, so physics is *not* the trigger for
+the world disappearing - but the island/contact stubs still return 0, so the
+simulation itself is not trustworthy yet.
+
+Note: runs are flaky in length (some stop after 2 presents, others reach 500+),
+which makes A/B comparisons noisy; a deterministic run length is worth fixing
+before further rendering work.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

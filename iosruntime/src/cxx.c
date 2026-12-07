@@ -2077,6 +2077,29 @@ static uint32_t h_b2_mul_mat(Cpu *c, uint32_t dst, uint32_t a, uint32_t b, uint3
 
 /* b2Mul(const b2XForm&, const b2Vec2&) -> b2Vec2 (returned in r0:r1).
  * b2XForm = { b2Vec2 col1; b2Vec2 col2; b2Vec2 position; } (20 bytes). */
+/* b2MulT(const b2XForm&, const b2Vec2&) -> b2Vec2 (sret in r0).
+ * transpose(R) * (v - position), with b2XForm = {col1, col2, position}. */
+static uint32_t h_b2_mult(Cpu *c, uint32_t dst, uint32_t xf, uint32_t v, uint32_t a3) {
+  (void)c; (void)a3;
+  float m[5], p[2], out[2];
+  if (!gmem_read(g_guest_mem, xf, m, sizeof m) || !gmem_read(g_guest_mem, v, p, sizeof p))
+    return dst;
+  float wx = p[0] - m[4], wy = p[1] - m[5];
+  out[0] = m[0] * wx + m[1] * wy;
+  out[1] = m[2] * wx + m[3] * wy;
+  gmem_write(g_guest_mem, dst, out, sizeof out);
+  return dst;
+}
+
+/* Hash(unsigned, unsigned) -> unsigned.  Used as a hash-map key function; any
+ * deterministic mixing is consistent between insert and lookup, but returning a
+ * constant (the previous behaviour) forces every key into one bucket. */
+static uint32_t h_hash_jj(Cpu *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+  (void)c; (void)a2; (void)a3;
+  uint32_t h = a0 * 73856093u ^ a1 * 19349663u;
+  return h ? h : 1u;
+}
+
 static uint32_t h_b2_mul(Cpu *c, uint32_t dst, uint32_t xf, uint32_t v, uint32_t a3) {
   (void)c; (void)a3;
   float m[5], p[2], out[2];
@@ -2117,6 +2140,10 @@ static const CxxImport k_code_imports[] = {
     {"__ZNK16CSoundDecoderPCM21GetNbEffectiveSamplesEv", h_ret_zero},
     {"__ZN16BaseSoundManager4playEibifi", h_ret_zero},
     {"__Z5b2MulRK7b2XFormRK6b2Vec2", h_b2_mul},
+    {"__Z6b2MulTRK7b2XFormRK6b2Vec2", h_b2_mult},
+    {"__Z4Hashjj", h_hash_jj},
+    {"__ZN22b2PolyAndCircleContactD1Ev", h_ret_zero},
+    {"__ZN15b2CircleContactD1Ev", h_ret_zero},
     {"__Z5b2AbsRK7b2Mat22", h_b2_abs_mat},
     {"__ZNK12b2BroadPhase7InRangeERK6b2AABB", h_b2_inrange},
     {"__ZN7b2Mat223SetEf", h_b2_mat_set},
