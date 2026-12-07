@@ -1530,6 +1530,27 @@ selector or C function pointer that our HLE does not provide).
 Next: disassemble 0x24900 and find the null call site (watch the PC-0 trap with
 `ZI_TRAP_PC0=1` and read the caller).
 
+### Round 70: the iPhone build dies in drawView on a null C++ vtable slot
+
+With `ZI_TRAP_PC0=1` the null call is at `-[EAGLView drawView:]+0xb0`
+(0x25408):
+
+```
+0x253f4: ldr r3,[r2]        ; vtable of the object in r2
+0x25400: ldr r3,[r3,#0x34]  ; slot 0x34
+0x25408: blx r3             ; -> 0
+```
+
+So `drawView:` calls a C++ virtual method through an object whose vtable slot
+0x34 is null.  The iPad build executes the same method fine, so either the
+object in r2 is not what this binary expects (class/ivar layout differs between
+the iPhone and iPad builds) or the object was never constructed by the guest
+because the port creates the view itself.
+
+Next: dump the object in r2 (vtable address, class) at that point and compare
+with the iPad run, then check whether our view creation path leaves an ivar
+unset for this binary.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
