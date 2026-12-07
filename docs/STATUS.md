@@ -2327,6 +2327,35 @@ with `ZI_DATA`, `ZI_QUICK_START=1`, `ZI_MOVIE_VIDEO=1`,
 DWARF, so the addresses can also be resolved with
 `addr2line -e build_host_dev\zombie.exe -f -C <addr>`.
 
+### Round 104: why the in-process crash reporting does not fire
+
+Tried every in-process route to get the fault location, all negative:
+
+| attempt | result |
+|---|---|
+| `AddVectoredExceptionHandler` | never called |
+| `sigaction(SIGSEGV/SIGBUS/SIGABRT, SA_SIGINFO)` | never called |
+| deliberate `*(int*)8 = 1` with `ZI_TEST_CRASH=1` | still exit 2816, no report |
+| `-fsanitize=address` build | link fails (no libasan in this msys2 gcc) |
+
+`2816 == 11 << 8`, i.e. the msys wait status for **signal 11 (SIGSEGV)** - so the
+crash is real, but the msys/Cygwin runtime bypasses both the Win32 vectored
+handler and POSIX signal handlers (even for a deliberate null write).  This is an
+environment property, not something the port can work around.
+
+Conclusion: the stack has to come from a real debugger.  On this machine WinDbg is
+installed but its `cdb.exe` cannot be started from the agent sandbox
+(`0x80070057`), so it needs to be run manually:
+
+```
+cdb -g -G -c "g; kb; q" -- build_host_dev\zombie.exe
+```
+
+with `ZI_DATA`, `ZI_QUICK_START=1`, `ZI_MOVIE_VIDEO=1`, `ZI_CUTSCENE_DIR` set.
+`ZI_TEST_CRASH=1` reproduces a guaranteed fault for verifying the debugger setup,
+and the binary carries DWARF so `addr2line -e build_host_dev\zombie.exe -f -C` maps
+any address back to a source line.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
