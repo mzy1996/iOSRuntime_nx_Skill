@@ -653,6 +653,12 @@ bool swgl_present(void) {
   g_gl.frame_start_us = now;
   g_gl.stats.last_frame_ms = ms;
 
+  /* Cutscene playback: if the media layer is showing a pre-decoded clip, blit
+   * it over the frame the guest just drew. */
+  {
+    extern void media_overlay_tick(void);
+    media_overlay_tick();
+  }
   const uint32_t *pixels = g_gl.default_color;
   int w = g_gl.width, h = g_gl.height;
 
@@ -1007,12 +1013,6 @@ bool swgl_present(void) {
            (unsigned long long)g_gl.stats.texture_uploads, (unsigned)g_gl.cur_fbo, nonblack,
            sampled);
     }
-  }
-  /* Cutscene playback: if the media layer is showing a pre-decoded clip, blit
-   * it over the frame the guest just drew. */
-  {
-    extern void media_overlay_tick(void);
-    media_overlay_tick();
   }
   /* The iPad app renders into its native portrait drawable and lets the
    * compositor rotate it into the interface orientation; do the same here so

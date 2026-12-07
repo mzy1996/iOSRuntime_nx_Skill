@@ -2535,6 +2535,20 @@ Next experiment: move the `media_overlay_tick()` call to the very start of
 `swgl_present()` (before `pixels` is captured) and, if that is still black, place it
 after the rotation copy instead.
 
+### Round 112: the cutscene is on screen
+
+Root cause of the invisible clip: `media_overlay_tick()` was called **after**
+`swgl_present()` had already captured `pixels` and started the frame, so the blit
+landed in the buffer but was consumed by the next present only after the guest had
+redrawn over it.
+
+Moving the call to the **start of `swgl_present()`** (before `pixels` is captured)
+fixes it.  `work/m_150.png` shows the lab cutscene on screen: the operating room,
+surgeon, lamps - correct content, centred with black bars.
+
+Status now: the port boots, shows the Chinese menu, loads the level, plays the
+cutscenes on screen, and returns to the engine afterwards without crashing.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now
