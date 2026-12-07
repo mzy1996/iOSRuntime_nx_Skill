@@ -2234,6 +2234,38 @@ the clip, upload frame N as a texture (or blit it straight into the software
 framebuffer) scaled to the cutscene view, advance N with the clock, and post the
 finish notification after the last frame.
 
+### Round 100: cutscene playback works and unblocks the game
+
+The runtime now plays the pre-decoded clips (`ZI_MOVIE_VIDEO=1`,
+`ZI_CUTSCENE_DIR=<dir>`):
+
+* `-play` picks the clip from the ordered list (this build never calls
+  `initWithContentURL:`, so the URL-based path could not be used);
+* `media_tick()` derives the frame index from the wall clock at 15 fps,
+  `media_overlay_tick()` (called from `swgl_present`) blits it RGB565->RGBA into
+  the current software-GL target, scaled to fit and centred;
+* after the last frame the layer posts `MPMoviePlayerPlaybackDidFinishNotification`
+  and closes the clip.
+
+Measured log:
+
+```
+[  2667 ms] cutscene ready: work/frames_cut/cinematic_02_lab.rgb565 (507 frames)
+[  2667 ms] MPMoviePlayerController play: playing 507 decoded frames
+[ 40889 ms] cutscene finished (frames exhausted)
+[ 50275 ms] big fread ... / NSTimer ... drawView:      <- the game resumed loading
+```
+
+**This is the first time the game moves past the cutscene**: after it finishes the
+engine goes back to reading assets and scheduling `drawView:` again.
+
+Two follow-ups:
+1. the run still ends with a host SIGSEGV later on (exit 0xB00);
+2. the cutscene is not *presented* (the guest stops calling `presentRenderbuffer:`
+   while the movie plays), so the port has to force a present itself each frame
+   while a clip is active - otherwise the user sees nothing even though the blit
+   happens.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

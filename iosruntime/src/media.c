@@ -17,6 +17,127 @@
 #include "iosrt/host.h"
 #include <stdlib.h>
 #include "iosrt/log.h"
+#include "iosrt/swgl_internal.h"
+
+#define TAG "media"
+
+/* ------------------------------------------------------- cutscene playback ----
+ * The clips are pre-decoded on the PC (tools/extract_cutscenes.ps1) into raw
+ * RGB565 frames, because neither the Switch nor this runtime carries an H.264
+ * decoder.  Playback then is just "read frame N and blit it", which is what
+ * makes the game's cutscene callback happy.
+ */
+#define CUT_W 240
+#define CUT_H 160
+#define CUT_FPS 15
+
+static FILE *g_cut_file;
+static int g_cut_frames;
+static unsigned short *g_cut_frame;
+static int g_cut_index = -1;
+static char g_cut_path[512];
+
+static int cut_open_for_inner(const char *movie_path);
+int media_cutscene_open(const char *movie_path) { return cut_open_for_inner(movie_path); }
+
+static int cut_open_for_inner(const char *movie_path) {
+  char candidate[600];
+  if (!movie_path || !*movie_path) return 0;
+  snprintf(candidate, sizeof candidate, "%s", movie_path);
+  char *dot = strrchr(candidate, '.');
+  if (dot && !strchr(dot, '/') && !strchr(dot, '\\')) snprintf(dot, sizeof candidate - (size_t)(dot - candidate), ".rgb565");
+  FILE *f = fopen(candidate, "rb");
+  if (!f) {
+    /* fall back to a dedicated directory holding the extracted clips */
+    const char *dir = getenv("ZI_CUTSCENE_DIR");
+    const char *base = strrchr(movie_path, '/');
+    if (!base) base = strrchr(movie_path, '\\');
+    base = base ? base + 1 : movie_path;
+    if (!dir) return 0;
+    snprintf(candidate, sizeof candidate, "%s/%s", dir, base);
+    char *d2 = strrchr(candidate, '.');
+    if (d2) snprintf(d2, sizeof candidate - (size_t)(d2 - candidate), ".rgb565");
+    f = fopen(candidate, "rb");
+  }
+  if (!f) return 0;
+  fseek(f, 0, SEEK_END);
+  long sz = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  const long frame_bytes = CUT_W * CUT_H * 2;
+  if (sz < frame_bytes) {
+    fclose(f);
+    return 0;
+  }
+  g_cut_frames = (int)(sz / frame_bytes);
+  if (!g_cut_frame) g_cut_frame = (unsigned short *)malloc((size_t)frame_bytes);
+  if (!g_cut_frame) {
+    fclose(f);
+    return 0;
+  }
+  g_cut_file = f;
+  g_cut_index = -1;
+  snprintf(g_cut_path, sizeof g_cut_path, "%s", candidate);
+  LOGI(TAG, "cutscene ready: %s (%d frames)", candidate, g_cut_frames);
+  return 1;
+}
+
+/* The guest passes an NSString we cannot always decode, so fall back to the
+ * clips in the order the game plays them. */
+void media_cutscene_open_default(void) {
+  static const char *names[] = {"cinematic_02_lab", "cinematic_03_fin"};
+  static int next;
+  for (int tries = 0; tries < 2; tries++) {
+    int i = next % 2;
+    next++;
+    char path[512];
+    snprintf(path, sizeof path, "cinematic_%s_%s.m4v", "", "");
+    (void)path;
+    char clip[256];
+    snprintf(clip, sizeof clip, "%s.m4v", names[i]);
+    if (cut_open_for_inner(clip)) return;
+  }
+}
+
+static void cut_close(void) {
+  if (g_cut_file) fclose(g_cut_file);
+  g_cut_file = NULL;
+  g_cut_frames = 0;
+  g_cut_index = -1;
+}
+
+/* Blit frame `g_cut_index` into the current software-GL target, scaled to fit
+ * the width and centred vertically (the game's cutscene view is full screen). */
+void media_overlay_tick(void) {
+  SwglTarget *t = swgl_target();
+  if (!g_cut_file || g_cut_index < 0) return;
+  if (!t || !t->color || t->w <= 0 || t->h <= 0) return;
+  if (g_cut_index >= g_cut_frames) g_cut_index = g_cut_frames - 1;
+  const long frame_bytes = CUT_W * CUT_H * 2;
+  if (fseek(g_cut_file, (long)g_cut_index * frame_bytes, SEEK_SET) != 0) return;
+  if (fread(g_cut_frame, 1, (size_t)frame_bytes, g_cut_file) != (size_t)frame_bytes) return;
+
+  int dw = t->w;
+  int dh = dw * CUT_H / CUT_W;
+  if (dh > t->h) {
+    dh = t->h;
+    dw = dh * CUT_W / CUT_H;
+  }
+  int ox = (t->w - dw) / 2, oy = (t->h - dh) / 2;
+  for (int y = 0; y < dh; y++) {
+    int sy = y * CUT_H / dh;
+    const unsigned short *row = g_cut_frame + (size_t)sy * CUT_W;
+    uint32_t *dst = t->color + (size_t)(oy + y) * (size_t)t->w + (size_t)ox;
+    for (int x = 0; x < dw; x++) {
+      unsigned short v = row[x * CUT_W / dw];
+      unsigned int r = (unsigned int)((v >> 11) & 0x1F) << 3;
+      unsigned int g = (unsigned int)((v >> 5) & 0x3F) << 2;
+      unsigned int b = (unsigned int)(v & 0x1F) << 3;
+      dst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+    }
+  }
+}
+
+
 
 #include <string.h>
 
@@ -131,10 +252,30 @@ static double m4v_duration_seconds(const char *path) {
 }
 
 /* Called from the run loop: finish the "playback" once the clock has run out. */
+/* Frame playback: the .rgb565 clip, when loaded, drives the clock. */
+static int g_cut_active;
+
 void media_tick(void) {
   extern void host_post_notification(const char *name);
   if (!g_movie_playing || g_movie_finished_sent) return;
   double dur = g_movie_duration > 0.0 ? g_movie_duration : 0.5;
+  if (g_cut_file && g_cut_frames > 0) {
+    double t = host_now_seconds() - g_movie_started;
+    int idx = (int)(t * (double)CUT_FPS);
+    if (idx < 0) idx = 0;
+    if (idx >= g_cut_frames) {
+      g_movie_playing = 0;
+      g_movie_finished_sent = 1;
+      g_cut_active = 0;
+      cut_close();
+      LOGI(TAG, "cutscene finished (frames exhausted)");
+      host_post_notification("MPMoviePlayerPlaybackDidFinishNotification");
+      return;
+    }
+    g_cut_index = idx;
+    g_cut_active = 1;
+    return;
+  }
   if (host_now_seconds() - g_movie_started < dur) return;
   g_movie_playing = 0;
   g_movie_finished_sent = 1;
@@ -176,6 +317,7 @@ static uint32_t movie_init(Cpu *c, uint32_t self, uint32_t s, uint32_t url, uint
       if (!strncmp(path, "file://", 7)) path += 7;
       g_movie_duration = m4v_duration_seconds(path);
       LOGI(TAG, "MPMoviePlayerController init: '%s' duration=%.2fs", path, g_movie_duration);
+
     }
   }
   return self;
@@ -184,6 +326,7 @@ static uint32_t movie_alloc(Cpu *c, uint32_t cls, uint32_t s, uint32_t a2, uint3
   (void)c; (void)s; (void)a2; (void)a3;
   return objc_new_object(cls, 0);
 }
+
 static uint32_t movie_play(Cpu *c, uint32_t self, uint32_t s, uint32_t a2, uint32_t a3) {
   (void)c; (void)s; (void)a2; (void)a3;
   /* Movies are cosmetic: report the end of playback immediately so the game's
@@ -202,6 +345,26 @@ extern void host_defer_notification(const char *name);
      * path still needs work. */
     static int clockmode = -1;
     if (clockmode < 0) clockmode = getenv("ZI_MOVIE_CLOCK") ? 1 : 0;
+    {
+      /* initWithContentURL: is never called by this build, so the clip is
+       * chosen here from the ordered list. */
+      static int vid = -1;
+      if (vid < 0) vid = getenv("ZI_MOVIE_VIDEO") ? 1 : 0;
+      if (vid && !g_cut_file) {
+        extern void media_cutscene_open_default(void);
+        media_cutscene_open_default();
+      }
+    }
+    if (g_cut_file && g_cut_frames > 0) {
+      g_movie_started = host_now_seconds();
+      g_movie_playing = 1;
+      g_movie_finished_sent = 0;
+      g_cut_index = 0;
+      g_cut_active = 1;
+      LOGI(TAG, "MPMoviePlayerController play: playing %d decoded frames", g_cut_frames);
+      host_post_notification("MPMoviePlayerContentPreloadDidFinishNotification");
+      return 0;
+    }
     if (clockmode && g_movie_duration <= 0.0) g_movie_duration = 33.7; /* measured clip */
     if (clockmode && g_movie_duration > 0.0) {
       g_movie_started = host_now_seconds();

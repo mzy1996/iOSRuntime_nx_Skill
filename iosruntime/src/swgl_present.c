@@ -1008,6 +1008,12 @@ bool swgl_present(void) {
            sampled);
     }
   }
+  /* Cutscene playback: if the media layer is showing a pre-decoded clip, blit
+   * it over the frame the guest just drew. */
+  {
+    extern void media_overlay_tick(void);
+    media_overlay_tick();
+  }
   /* The iPad app renders into its native portrait drawable and lets the
    * compositor rotate it into the interface orientation; do the same here so
    * every platform backend receives an upright image. */
