@@ -1803,6 +1803,31 @@ Also added: `ZI_TRACE_BLACK` (first all-black present with draw stats) and
 `ZI_TRACE_TEXSET` (per-frame texture set changes) - both useful for the next
 round, with the caveat that the texture-set log is noisy.
 
+### Round 82: the black cover is CSSprite::PaintModule, twice per frame
+
+`ZI_TRACE_DRAW=1` logs the guest return address of every viewport-covering
+triangle.  A stack scan (the immediate `lr` is inside
+`CCommonGLDriver::drawVertexPrimitiveList`) finds the game-level caller:
+
+```
+black fullscreen draw lr=0040a088 a=0.588235 tex=14
+    [sp+312] = 00158470   -> CSSprite::PaintModule+0x3fc
+```
+
+So the black cover is a **sprite module** painted over the whole screen with
+vertex colour black at **alpha 0.588**, texture 14 - and it is painted **twice per
+frame** (counter over presents 8..38 shows exactly 2 each).
+
+Two passes at 59% black leave only (1-0.588)^2 = 17% of the underlying picture,
+which is why the level reads as black even though hundreds of world triangles are
+still drawn.  The same code paints the grunge/subtitle overlay while the intro is
+running; once the intro ends the game keeps calling it with a black colour and
+never releases it.
+
+Practical consequences for the port: the overlay is *not* a rendering bug, it is a
+sprite whose state the game does not advance - consistent with the earlier finding
+that `ScriptManager`'s fade statics stay at their idle sentinel.
+
 ## What has not been exercised yet
 
 * Gameplay rendering beyond the language menu (the splash and the menu now

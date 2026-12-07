@@ -50,6 +50,7 @@ typedef struct RVtx {
 } RVtx;
 
 uint64_t g_frame_tex_mask_lo, g_frame_tex_mask_hi;
+unsigned g_black_draws;
 float g_ctr_r, g_ctr_g, g_ctr_b; int g_ctr_tex, g_ctr_have;
 int g_ctr_count; float g_ctr_maxarea; float g_ctr_a;
 
@@ -917,6 +918,55 @@ static inline void frag_shade(const DrawCtx *d, int x, int y, const Frag *f,
 /* ------------------------------------------------------------ triangle fill */
 /* ZI_TRACE_FULLSCREEN: report triangles whose screen bounding box covers almost
  * the whole viewport together with their vertex colour (finds a black overlay). */
+/* ZI_TRACE_DRAW: when a viewport-covering triangle is rasterised, log the guest
+ * return address of the GL draw call that produced it - that identifies the
+ * game function drawing the overlay. */
+static void trace_draw_caller(const SVtx *a, const SVtx *bb, const SVtx *c) {
+  static int on = -1;
+  if (on < 0) on = getenv("ZI_TRACE_DRAW") ? 1 : 0;
+  if (!on) return;
+  float minx = a->x < bb->x ? (a->x < c->x ? a->x : c->x) : (bb->x < c->x ? bb->x : c->x);
+  float maxx = a->x > bb->x ? (a->x > c->x ? a->x : c->x) : (bb->x > c->x ? bb->x : c->x);
+  float miny = a->y < bb->y ? (a->y < c->y ? a->y : c->y) : (bb->y < c->y ? bb->y : c->y);
+  float maxy = a->y > bb->y ? (a->y > c->y ? a->y : c->y) : (bb->y > c->y ? bb->y : c->y);
+  if (maxx - minx < 0.9f * g_gl.width || maxy - miny < 0.9f * g_gl.height) return;
+  extern Cpu *g_cpu;
+  extern GuestMem *g_guest_mem;
+  float r = a->r * a->invw, g = a->g * a->invw, b = a->b * a->invw;
+  /* Only the black covering quad matters here. */
+  if (r > 0.05f || g > 0.05f || b > 0.05f) return;
+  /* Count how many times per frame this black overlay is painted: repeated
+   * 59%-black coverage is what drives the picture to zero. */
+  {
+    extern unsigned g_swgl_present_count;
+    extern unsigned g_black_draws;
+    static unsigned last;
+    if (last != g_swgl_present_count) {
+      if (last && g_black_draws > 1)
+        LOGW("gl", "present %u painted the black overlay %u times", last, g_black_draws);
+      last = g_swgl_present_count;
+      g_black_draws = 0;
+    }
+    g_black_draws++;
+    if (g_black_draws > 8) return;
+  }
+  LOGW("gl", "black fullscreen draw lr=%08x a=%g tex=%d", g_cpu ? (unsigned)g_cpu->r[14] : 0u,
+       a->a * a->invw,
+       (int)g_gl.bound_tex[g_gl.active_texture < SWGL_MAX_TEX_UNITS ? g_gl.active_texture : 0]);
+  /* Walk the guest stack looking for return addresses inside __text, to find
+   * the game-level caller of the draw. */
+  if (g_cpu && g_guest_mem) {
+    uint32_t sp = g_cpu->r[13];
+    LOGW("gl", "  stack scan from %08x:", sp);
+    for (int i = 0; i < 96; i++) {
+      uint32_t v = 0;
+      if (sp + (uint32_t)i * 4 + 4 > g_guest_mem->size) break;
+      gmem_read(g_guest_mem, sp + (uint32_t)i * 4, &v, 4);
+      if (v >= 0x2160u && v < 0x3ee900u) LOGW("gl", "    [sp+%d] = %08x", i * 4, v);
+    }
+  }
+}
+
 static void trace_fullscreen(const SVtx *a, const SVtx *b, const SVtx *c) {
   static int on = -1; static int shown;
   if (on < 0) on = getenv("ZI_TRACE_FULLSCREEN") ? 1 : 0;
@@ -935,6 +985,7 @@ static void trace_fullscreen(const SVtx *a, const SVtx *b, const SVtx *c) {
 static void raster_triangle(DrawCtx *d, const SVtx *s0, const SVtx *s1, const SVtx *s2,
                             int level0, bool lin0, int level1, bool lin1) {
   trace_fullscreen(s0, s1, s2);
+  trace_draw_caller(s0, s1, s2);
   {
     /* ZI_SKIP_BLACK: diagnostic/workaround - drop large black triangles, which
      * in this game are the full-screen effect layer that blacks out the level. */
